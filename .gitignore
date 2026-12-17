@@ -1,0 +1,13 @@
+# Build artifacts
+dist/
+*.exe
+*.pdb
+*.tmp
+*.log
+
+# Generated icon (regenerated automatically by build.ps1)
+# Keep assets/make_icon.ps1 tracked; ignore binary .ico if rebuilt
+assets/*.ico
+
+# Local user settings
+settings.json
