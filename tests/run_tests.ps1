@@ -46,7 +46,12 @@ foreach ($m in $monitors) {
     Assert-True (-not [string]::IsNullOrWhiteSpace($m.DeviceName)) "Monitor #$($m.Index) has DeviceName ($($m.DeviceName))"
     Assert-True (-not [string]::IsNullOrWhiteSpace($m.DisplayTitle)) "Monitor #$($m.Index) has friendly title ($($m.DisplayTitle))"
     Assert-True ($m.Width -gt 0 -and $m.Height -gt 0) "Monitor #$($m.Index) has valid resolution ($($m.Width)x$($m.Height) @ $($m.RefreshRate)Hz)"
+    Assert-True ($m.NativeWidth -gt 0 -and $m.NativeHeight -gt 0) "Monitor #$($m.Index) detected EDID native resolution ($($m.NativeWidth)x$($m.NativeHeight) @ $($m.NativeRefreshRate)Hz)"
     Assert-True ($m.SupportedModes.Count -gt 0) "Monitor #$($m.Index) enumerated $($m.SupportedModes.Count) supported display modes"
+    $topSafe = $m.SupportedModes[0]
+    Assert-True (-not $topSafe.ExceedsNative -and $topSafe.Width -eq $m.NativeWidth -and $topSafe.Height -eq $m.NativeHeight) "Monitor #$($m.Index) top resolution is safe EDID native ($($topSafe.ResolutionDisplayText))"
+    $overNativeCount = @($m.SupportedModes | Where-Object { $_.ExceedsNative }).Count
+    Write-Host "       -> Non-native oversized modes filtered by default: $overNativeCount" -ForegroundColor DarkGray
     Assert-True (-not $keys.ContainsKey($key)) "Monitor #$($m.Index) produces unique profile key ($key)"
     $keys[$key] = $true
 

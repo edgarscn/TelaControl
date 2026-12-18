@@ -17,6 +17,9 @@ namespace TelaControl
         public const uint DM_PELSHEIGHT = 0x00100000;
         public const uint DM_DISPLAYFREQUENCY = 0x00400000;
         public const uint DM_BITSPERPEL = 0x00040000;
+        public const uint DM_DISPLAYFLAGS = 0x00200000;
+        public const uint DM_DISPLAYFIXEDOUTPUT = 0x20000000;
+        public const uint DM_INTERLACED = 0x00000002;
 
         public const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
         public const uint SDC_TOPOLOGY_INTERNAL = 0x00000001;
@@ -27,6 +30,7 @@ namespace TelaControl
 
         public const uint DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
         public const uint DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
+        public const uint DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE = 3;
 
         // Output technology constants for internal laptop panels
         public const uint DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL = 0x80000000;
@@ -227,6 +231,34 @@ namespace TelaControl
             public string monitorDevicePath;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_2DREGION
+        {
+            public uint cx;
+            public uint cy;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO
+        {
+            public ulong pixelRate;
+            public DISPLAYCONFIG_RATIONAL hSyncFreq;
+            public DISPLAYCONFIG_RATIONAL vSyncFreq;
+            public DISPLAYCONFIG_2DREGION activeSize;
+            public DISPLAYCONFIG_2DREGION totalSize;
+            public uint videoStandard;
+            public uint scanLineOrdering;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DISPLAYCONFIG_TARGET_PREFERRED_MODE
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public uint width;
+            public uint height;
+            public DISPLAYCONFIG_VIDEO_SIGNAL_INFO targetMode;
+        }
+
         public delegate bool MonitorEnumDelegate(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
         [DllImport("user32.dll")]
@@ -265,6 +297,9 @@ namespace TelaControl
 
         [DllImport("user32.dll")]
         public static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_DEVICE_NAME requestPacket);
+
+        [DllImport("user32.dll")]
+        public static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_PREFERRED_MODE requestPacket);
 
         [DllImport("user32.dll")]
         public static extern int SetDisplayConfig(

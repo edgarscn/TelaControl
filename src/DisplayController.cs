@@ -19,6 +19,9 @@ namespace TelaControl
             public string MonitorDevicePath;
             public bool IsInternal;
             public string ConnectionType;
+            public int NativeWidth;
+            public int NativeHeight;
+            public int NativeRefreshRate;
         }
 
         private readonly Dictionary<string, Window> _colorOverlays = new Dictionary<string, Window>(StringComparer.OrdinalIgnoreCase);
@@ -103,6 +106,9 @@ namespace TelaControl
                         }
                         m.IsInternal = meta.IsInternal;
                         m.ConnectionType = meta.ConnectionType;
+                        m.NativeWidth = meta.NativeWidth;
+                        m.NativeHeight = meta.NativeHeight;
+                        m.NativeRefreshRate = meta.NativeRefreshRate;
                     }
 
                     if (string.IsNullOrEmpty(m.FriendlyName) ||
@@ -123,7 +129,7 @@ namespace TelaControl
                         m.Orientation = (int)currentMode.dmDisplayOrientation;
                     }
 
-                    m.SupportedModes = EnumerateSupportedModes(m.DeviceName);
+                    m.SupportedModes = EnumerateSupportedModes(m.DeviceName, m.NativeWidth, m.NativeHeight);
                     m.OriginalRamp = CaptureGammaRamp(m.DeviceName);
 
                     if (probeHardwareSync)
@@ -225,6 +231,25 @@ namespace TelaControl
                         meta.MonitorDevicePath = tgt.monitorDevicePath;
                         meta.IsInternal = NativeDisplayApi.IsInternalTechnology(tgt.outputTechnology);
                         meta.ConnectionType = NativeDisplayApi.DescribeOutputTechnology(tgt.outputTechnology);
+
+                        // Query exact EDID hardware preferred (native) resolution for this target
+                        NativeDisplayApi.DISPLAYCONFIG_TARGET_PREFERRED_MODE pref = new NativeDisplayApi.DISPLAYCONFIG_TARGET_PREFERRED_MODE();
+                        pref.header.type = NativeDisplayApi.DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE;
+                        pref.header.size = (uint)Marshal.SizeOf(typeof(NativeDisplayApi.DISPLAYCONFIG_TARGET_PREFERRED_MODE));
+                        pref.header.adapterId = paths[i].targetInfo.adapterId;
+                        pref.header.id = paths[i].targetInfo.id;
+
+                        if (NativeDisplayApi.DisplayConfigGetDeviceInfo(ref pref) == 0 && pref.width > 0 && pref.height > 0)
+                        {
+                            meta.NativeWidth = (int)pref.width;
+                            meta.NativeHeight = (int)pref.height;
+                            if (pref.targetMode.vSyncFreq.Denominator > 0)
+                            {
+                                meta.NativeRefreshRate = (int)Math.Round(
+                                    (double)pref.targetMode.vSyncFreq.Numerator / pref.targetMode.vSyncFreq.Denominator);
+                            }
+                        }
+
                         map[src.viewGdiDeviceName] = meta;
                     }
                 }
@@ -237,7 +262,7 @@ namespace TelaControl
             return map;
         }
 
-        private List<DisplayModeInfo> EnumerateSupportedModes(string deviceName)
+        private List<DisplayModeInfo> EnumerateSupportedModes(string deviceName, int nativeWidth, int nativeHeight)
         {
             List<DisplayModeInfo> modes = new List<DisplayModeInfo>();
             HashSet<string> seen = new HashSet<string>();
@@ -252,20 +277,35 @@ namespace TelaControl
                 if (dm.dmBitsPerPel < 32) continue;
                 if (dm.dmPelsWidth < 640 || dm.dmPelsHeight < 480) continue;
 
-                string key = string.Format("{0}x{1}@{2}", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency);
+                bool isInterlaced = (dm.dmDisplayFlags & NativeDisplayApi.DM_INTERLACED) != 0;
+                if (isInterlaced) continue;
+
+                int w = (int)dm.dmPelsWidth;
+                int h = (int)dm.dmPelsHeight;
+                int hz = (int)dm.dmDisplayFrequency;
+
+                string key = string.Format("{0}x{1}@{2}", w, h, hz);
                 if (seen.Add(key))
                 {
                     DisplayModeInfo info = new DisplayModeInfo();
-                    info.Width = (int)dm.dmPelsWidth;
-                    info.Height = (int)dm.dmPelsHeight;
-                    info.RefreshRate = (int)dm.dmDisplayFrequency;
+                    info.Width = w;
+                    info.Height = h;
+                    info.RefreshRate = hz;
                     info.BitsPerPel = (int)dm.dmBitsPerPel;
+                    info.IsInterlaced = false;
+                    if (nativeWidth > 0 && nativeHeight > 0)
+                    {
+                        info.IsNativePreferred = (w == nativeWidth && h == nativeHeight);
+                        info.ExceedsNative = (w > nativeWidth || h > nativeHeight);
+                    }
                     modes.Add(info);
                 }
             }
 
             modes.Sort(delegate(DisplayModeInfo a, DisplayModeInfo b)
             {
+                if (a.ExceedsNative != b.ExceedsNative) return a.ExceedsNative ? 1 : -1;
+                if (a.IsNativePreferred != b.IsNativePreferred) return a.IsNativePreferred ? -1 : 1;
                 int cmp = b.Width.CompareTo(a.Width);
                 if (cmp != 0) return cmp;
                 cmp = b.Height.CompareTo(a.Height);
@@ -842,6 +882,55 @@ namespace TelaControl
             return NativeDisplayApi.EnumDisplaySettingsEx(deviceName, NativeDisplayApi.ENUM_CURRENT_SETTINGS, ref devMode, 0);
         }
 
+        public bool IsMonitorActive(string deviceName)
+        {
+            bool found = false;
+            NativeDisplayApi.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero,
+                delegate(IntPtr hMonitor, IntPtr hdcMonitor, ref NativeDisplayApi.RECT lprcMonitor, IntPtr dwData)
+                {
+                    NativeDisplayApi.MONITORINFOEX info = new NativeDisplayApi.MONITORINFOEX();
+                    info.cbSize = Marshal.SizeOf(typeof(NativeDisplayApi.MONITORINFOEX));
+                    if (NativeDisplayApi.GetMonitorInfo(hMonitor, ref info) &&
+                        string.Equals(info.szDevice, deviceName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        found = true;
+                        return false;
+                    }
+                    return true;
+                },
+                IntPtr.Zero);
+            return found;
+        }
+
+        private bool TryFindMatchingDriverMode(string deviceName, int targetW, int targetH, int refreshRate, out NativeDisplayApi.DEVMODE matched)
+        {
+            matched = new NativeDisplayApi.DEVMODE();
+            NativeDisplayApi.DEVMODE probe = new NativeDisplayApi.DEVMODE();
+            probe.dmSize = (ushort)Marshal.SizeOf(typeof(NativeDisplayApi.DEVMODE));
+
+            bool foundAny = false;
+            int modeNum = 0;
+            while (NativeDisplayApi.EnumDisplaySettingsEx(deviceName, modeNum, ref probe, 0))
+            {
+                modeNum++;
+                if (probe.dmBitsPerPel < 32) continue;
+                if ((probe.dmDisplayFlags & NativeDisplayApi.DM_INTERLACED) != 0) continue;
+
+                if ((int)probe.dmPelsWidth == targetW &&
+                    (int)probe.dmPelsHeight == targetH &&
+                    (int)probe.dmDisplayFrequency == refreshRate)
+                {
+                    if (!foundAny || probe.dmDisplayFixedOutput == 0)
+                    {
+                        matched = probe;
+                        foundAny = true;
+                        if (probe.dmDisplayFixedOutput == 0) break;
+                    }
+                }
+            }
+            return foundAny;
+        }
+
         public int ApplyDisplayMode(MonitorInfo monitor, int width, int height, int refreshRate, int orientation, out NativeDisplayApi.DEVMODE previousMode)
         {
             previousMode = new NativeDisplayApi.DEVMODE();
@@ -849,8 +938,6 @@ namespace TelaControl
             {
                 return -1;
             }
-
-            NativeDisplayApi.DEVMODE dm = previousMode;
 
             bool prevPortrait = (previousMode.dmDisplayOrientation == 1 || previousMode.dmDisplayOrientation == 3);
             bool nextPortrait = (orientation == 1 || orientation == 3);
@@ -870,14 +957,46 @@ namespace TelaControl
                 targetH = tmp;
             }
 
-            dm.dmPelsWidth = (uint)targetW;
-            dm.dmPelsHeight = (uint)targetH;
-            dm.dmDisplayFrequency = (uint)refreshRate;
-            dm.dmDisplayOrientation = (uint)orientation;
-            dm.dmFields = NativeDisplayApi.DM_PELSWIDTH |
-                          NativeDisplayApi.DM_PELSHEIGHT |
-                          NativeDisplayApi.DM_DISPLAYFREQUENCY |
-                          NativeDisplayApi.DM_DISPLAYORIENTATION;
+            // Start from the exact driver-enumerated DEVMODE when available so flags/scaling match hardware
+            NativeDisplayApi.DEVMODE dm;
+            if (TryFindMatchingDriverMode(monitor.DeviceName, targetW, targetH, refreshRate, out dm))
+            {
+                dm.dmPositionX = previousMode.dmPositionX;
+                dm.dmPositionY = previousMode.dmPositionY;
+                dm.dmDisplayOrientation = (uint)orientation;
+                dm.dmFields = NativeDisplayApi.DM_PELSWIDTH |
+                              NativeDisplayApi.DM_PELSHEIGHT |
+                              NativeDisplayApi.DM_DISPLAYFREQUENCY |
+                              NativeDisplayApi.DM_BITSPERPEL |
+                              NativeDisplayApi.DM_DISPLAYFLAGS |
+                              NativeDisplayApi.DM_DISPLAYFIXEDOUTPUT |
+                              NativeDisplayApi.DM_DISPLAYORIENTATION;
+            }
+            else
+            {
+                dm = previousMode;
+                dm.dmPelsWidth = (uint)targetW;
+                dm.dmPelsHeight = (uint)targetH;
+                dm.dmDisplayFrequency = (uint)refreshRate;
+                dm.dmDisplayOrientation = (uint)orientation;
+                dm.dmFields = NativeDisplayApi.DM_PELSWIDTH |
+                              NativeDisplayApi.DM_PELSHEIGHT |
+                              NativeDisplayApi.DM_DISPLAYFREQUENCY |
+                              NativeDisplayApi.DM_DISPLAYORIENTATION;
+            }
+
+            // Pre-validate with CDS_TEST before actually changing the display signal
+            int testResult = NativeDisplayApi.ChangeDisplaySettingsEx(
+                monitor.DeviceName,
+                ref dm,
+                IntPtr.Zero,
+                NativeDisplayApi.CDS_TEST,
+                IntPtr.Zero);
+
+            if (testResult != NativeDisplayApi.DISP_CHANGE_SUCCESSFUL)
+            {
+                return testResult;
+            }
 
             int result = NativeDisplayApi.ChangeDisplaySettingsEx(
                 monitor.DeviceName,

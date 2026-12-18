@@ -17,10 +17,29 @@ namespace TelaControl
         public int Height { get; set; }
         public int RefreshRate { get; set; }
         public int BitsPerPel { get; set; }
+        public bool IsInterlaced { get; set; }
+        public bool IsNativePreferred { get; set; }
+        public bool ExceedsNative { get; set; }
 
         public string ResolutionText
         {
             get { return string.Format("{0} x {1}", Width, Height); }
+        }
+
+        public string ResolutionDisplayText
+        {
+            get
+            {
+                if (IsNativePreferred)
+                {
+                    return string.Format("{0} x {1} (Recomendada)", Width, Height);
+                }
+                if (ExceedsNative)
+                {
+                    return string.Format("{0} x {1} (Acima da nativa)", Width, Height);
+                }
+                return ResolutionText;
+            }
         }
 
         public string RefreshText
@@ -94,6 +113,9 @@ namespace TelaControl
         public int Height { get; set; }
         public int RefreshRate { get; set; }
         public int Orientation { get; set; } // 0=0, 1=90, 2=180, 3=270
+        public int NativeWidth { get; set; }
+        public int NativeHeight { get; set; }
+        public int NativeRefreshRate { get; set; }
 
         public List<DisplayModeInfo> SupportedModes { get; set; }
 

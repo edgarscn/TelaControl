@@ -76,7 +76,9 @@ namespace TelaControl
         private ComboBox _resolutionCombo;
         private ComboBox _refreshCombo;
         private ComboBox _orientationCombo;
+        private CheckBox _showNonNativeCheck;
         private TextBlock _monitorDetailsText;
+        private readonly List<string> _resolutionKeys = new List<string>();
 
         public MainWindow()
         {
@@ -748,12 +750,21 @@ namespace TelaControl
 
             stack.Children.Add(subRow);
 
+            _showNonNativeCheck = new CheckBox();
+            _showNonNativeCheck.Content = "Mostrar modos acima da resolução nativa (avançado — pode perder sinal)";
+            _showNonNativeCheck.IsChecked = false;
+            _showNonNativeCheck.Margin = new Thickness(0, 10, 0, 0);
+            _showNonNativeCheck.FontSize = 11.5;
+            _showNonNativeCheck.Checked += delegate { PopulateResolutionsForSelectedMonitor(); };
+            _showNonNativeCheck.Unchecked += delegate { PopulateResolutionsForSelectedMonitor(); };
+            stack.Children.Add(_showNonNativeCheck);
+
             Button btnApplyMode = CreateButton("Aplicar Resolução e Orientação", "PrimaryButton");
-            btnApplyMode.Margin = new Thickness(0, 14, 0, 0);
+            btnApplyMode.Margin = new Thickness(0, 12, 0, 0);
             btnApplyMode.Click += OnApplyResolutionClicked;
             stack.Children.Add(btnApplyMode);
 
-            TextBlock safetyHint = CreateTinyHint("Proteção automática: após aplicar, você tem 15 segundos para confirmar ou a resolução anterior é restaurada.");
+            TextBlock safetyHint = CreateTinyHint("Proteção automática: apenas resoluções seguras (até a nativa do monitor) são listadas por padrão, com reversão automática em 15s (ou imediata se o sinal cair).");
             safetyHint.TextWrapping = TextWrapping.Wrap;
             safetyHint.Margin = new Thickness(0, 6, 0, 0);
             stack.Children.Add(safetyHint);
@@ -1187,16 +1198,76 @@ namespace TelaControl
                     _hwContrastPanel.Visibility = Visibility.Collapsed;
                 }
 
-                // Resolutions dropdown
+                // Resolutions dropdown (filtered safely to <= native EDID resolution unless advanced checkbox is enabled)
+                PopulateResolutionsForSelectedMonitor();
+
+                _orientationCombo.SelectedIndex = (m.Orientation >= 0 && m.Orientation <= 3) ? m.Orientation : 0;
+
+                // Details block
+                string hwCaps = m.SupportsWmiBrightness ? "Brilho WMI (Notebook)" :
+                                (m.SupportsDdcBrightness ? "Brilho DDC/CI" + (m.SupportsDdcContrast ? " + Contraste DDC/CI" : "") : "Apenas controle por software/GPU");
+
+                string nativeText = (m.NativeWidth > 0 && m.NativeHeight > 0)
+                    ? string.Format("{0} x {1}{2}", m.NativeWidth, m.NativeHeight, m.NativeRefreshRate > 0 ? string.Format(" @ {0} Hz", m.NativeRefreshRate) : "")
+                    : "Não informada pelo EDID";
+
+                _monitorDetailsText.Text = string.Format(
+                    "Dispositivo Windows: {0}\nPlaca de Vídeo: {1}\nResolução Nativa (EDID): {2}\nModo Atual: {3} x {4} @ {5} Hz (Posição X={6}, Y={7})\nControle de Hardware: {8}",
+                    m.DeviceName,
+                    string.IsNullOrEmpty(m.AdapterName) ? "Padrão" : m.AdapterName,
+                    nativeText,
+                    m.Width, m.Height, m.RefreshRate,
+                    m.BoundsX, m.BoundsY,
+                    hwCaps
+                );
+            }
+            finally
+            {
+                _updatingUi = false;
+            }
+        }
+
+        private void PopulateResolutionsForSelectedMonitor()
+        {
+            if (_selectedMonitor == null) return;
+            bool prevUpdating = _updatingUi;
+            _updatingUi = true;
+            try
+            {
+                MonitorInfo m = _selectedMonitor;
+                bool includeNonNative = (_showNonNativeCheck != null && _showNonNativeCheck.IsChecked == true);
+
                 _resolutionCombo.Items.Clear();
-                List<string> uniqueRes = new List<string>();
+                _resolutionKeys.Clear();
+
                 for (int i = 0; i < m.SupportedModes.Count; i++)
                 {
-                    string key = m.SupportedModes[i].ResolutionText;
-                    if (!uniqueRes.Contains(key))
+                    DisplayModeInfo mode = m.SupportedModes[i];
+                    if (mode.ExceedsNative && !includeNonNative)
                     {
-                        uniqueRes.Add(key);
-                        _resolutionCombo.Items.Add(key);
+                        continue;
+                    }
+
+                    string key = mode.ResolutionText;
+                    if (!_resolutionKeys.Contains(key))
+                    {
+                        _resolutionKeys.Add(key);
+                        _resolutionCombo.Items.Add(mode.ResolutionDisplayText);
+                    }
+                }
+
+                // Fallback if driver didn't list any <= native mode
+                if (_resolutionKeys.Count == 0)
+                {
+                    for (int i = 0; i < m.SupportedModes.Count; i++)
+                    {
+                        DisplayModeInfo mode = m.SupportedModes[i];
+                        string key = mode.ResolutionText;
+                        if (!_resolutionKeys.Contains(key))
+                        {
+                            _resolutionKeys.Add(key);
+                            _resolutionCombo.Items.Add(mode.ResolutionDisplayText);
+                        }
                     }
                 }
 
@@ -1204,10 +1275,10 @@ namespace TelaControl
                 if (m.Orientation == 1 || m.Orientation == 3)
                 {
                     string swappedKey = string.Format("{0} x {1}", m.Height, m.Width);
-                    if (uniqueRes.Contains(swappedKey)) currentResKey = swappedKey;
+                    if (_resolutionKeys.Contains(swappedKey)) currentResKey = swappedKey;
                 }
 
-                int resIndex = uniqueRes.IndexOf(currentResKey);
+                int resIndex = _resolutionKeys.IndexOf(currentResKey);
                 if (resIndex >= 0)
                 {
                     _resolutionCombo.SelectedIndex = resIndex;
@@ -1218,34 +1289,19 @@ namespace TelaControl
                 }
 
                 PopulateRefreshRatesForSelectedResolution(m.RefreshRate);
-
-                _orientationCombo.SelectedIndex = (m.Orientation >= 0 && m.Orientation <= 3) ? m.Orientation : 0;
-
-                // Details block
-                string hwCaps = m.SupportsWmiBrightness ? "Brilho WMI (Notebook)" :
-                                (m.SupportsDdcBrightness ? "Brilho DDC/CI" + (m.SupportsDdcContrast ? " + Contraste DDC/CI" : "") : "Apenas controle por software/GPU");
-
-                _monitorDetailsText.Text = string.Format(
-                    "Dispositivo Windows: {0}\nPlaca de Vídeo: {1}\nPosição Virtual: X={2}, Y={3}\nModo Atual: {4} x {5} @ {6} Hz\nControle de Hardware: {7}",
-                    m.DeviceName,
-                    string.IsNullOrEmpty(m.AdapterName) ? "Padrão" : m.AdapterName,
-                    m.BoundsX, m.BoundsY,
-                    m.Width, m.Height, m.RefreshRate,
-                    hwCaps
-                );
             }
             finally
             {
-                _updatingUi = false;
+                _updatingUi = prevUpdating;
             }
         }
 
         private void PopulateRefreshRatesForSelectedResolution(int preferredHz)
         {
             _refreshCombo.Items.Clear();
-            if (_selectedMonitor == null || _resolutionCombo.SelectedItem == null) return;
+            if (_selectedMonitor == null || _resolutionCombo.SelectedIndex < 0 || _resolutionCombo.SelectedIndex >= _resolutionKeys.Count) return;
 
-            string selectedRes = _resolutionCombo.SelectedItem.ToString();
+            string selectedRes = _resolutionKeys[_resolutionCombo.SelectedIndex];
             List<int> rates = new List<int>();
             for (int i = 0; i < _selectedMonitor.SupportedModes.Count; i++)
             {
@@ -1459,12 +1515,12 @@ namespace TelaControl
 
         private void OnApplyResolutionClicked(object sender, RoutedEventArgs e)
         {
-            if (_selectedMonitor == null || _resolutionCombo.SelectedItem == null || _refreshCombo.SelectedItem == null)
+            if (_selectedMonitor == null || _resolutionCombo.SelectedIndex < 0 || _resolutionCombo.SelectedIndex >= _resolutionKeys.Count || _refreshCombo.SelectedItem == null)
             {
                 return;
             }
 
-            string resText = _resolutionCombo.SelectedItem.ToString();
+            string resText = _resolutionKeys[_resolutionCombo.SelectedIndex];
             string[] parts = resText.Split(new char[] { 'x' }, StringSplitOptions.RemoveEmptyEntries);
             int width, height;
             if (parts.Length != 2 || !int.TryParse(parts[0].Trim(), out width) || !int.TryParse(parts[1].Trim(), out height))
@@ -1482,6 +1538,25 @@ namespace TelaControl
 
             int orientation = _orientationCombo.SelectedIndex >= 0 ? _orientationCombo.SelectedIndex : 0;
 
+            bool exceedsNative = (_selectedMonitor.NativeWidth > 0 && _selectedMonitor.NativeHeight > 0 &&
+                                  (width > _selectedMonitor.NativeWidth || height > _selectedMonitor.NativeHeight));
+            if (exceedsNative)
+            {
+                MessageBoxResult warn = MessageBox.Show(
+                    this,
+                    string.Format(
+                        "Atenção: {0} x {1} está acima da resolução nativa física deste monitor ({2} x {3}).\n\nO monitor pode perder o sinal ou ficar sem imagem (se isso ocorrer, o TelaControl reverterá automaticamente).\n\nDeseja tentar mesmo assim?",
+                        width, height, _selectedMonitor.NativeWidth, _selectedMonitor.NativeHeight),
+                    "Resolução acima da nativa",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+
+                if (warn != MessageBoxResult.Yes)
+                {
+                    return;
+                }
+            }
+
             NativeDisplayApi.DEVMODE prevMode;
             _suppressHotPlugRefresh = true;
             int result;
@@ -1493,22 +1568,40 @@ namespace TelaControl
             {
                 _suppressHotPlugRefresh = false;
             }
+
             if (result != NativeDisplayApi.DISP_CHANGE_SUCCESSFUL)
             {
                 MessageBox.Show(
                     this,
-                    string.Format("O Windows não aceitou a configuração selecionada ({0} x {1} @ {2} Hz). Código: {3}", width, height, hz, result),
+                    string.Format("O Windows rejeitou a configuração selecionada ({0} x {1} @ {2} Hz). Nenhuma alteração foi feita. Código: {3}", width, height, hz, result),
                     "TelaControl",
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
                 return;
             }
 
-            bool keep = ShowRevertConfirmationDialog(_selectedMonitor, width, height, hz);
+            bool signalLost;
+            bool keep = ShowRevertConfirmationDialog(_selectedMonitor, width, height, hz, out signalLost);
             if (!keep)
             {
-                _controller.RevertDisplayMode(_selectedMonitor, prevMode);
-                SetStatus("Configuração anterior de resolução restaurada.");
+                _suppressHotPlugRefresh = true;
+                try
+                {
+                    _controller.RevertDisplayMode(_selectedMonitor, prevMode);
+                }
+                finally
+                {
+                    _suppressHotPlugRefresh = false;
+                }
+
+                if (signalLost)
+                {
+                    SetStatus(string.Format("Sinal perdido em {0} com {1}x{2} — resolução anterior restaurada automaticamente.", _selectedMonitor.DisplayTitle, width, height));
+                }
+                else
+                {
+                    SetStatus("Configuração anterior de resolução restaurada.");
+                }
             }
             else
             {
@@ -1518,14 +1611,18 @@ namespace TelaControl
             RefreshMonitors(false);
         }
 
-        private bool ShowRevertConfirmationDialog(MonitorInfo monitor, int width, int height, int hz)
+        private bool ShowRevertConfirmationDialog(MonitorInfo monitor, int width, int height, int hz, out bool signalLost)
         {
+            signalLost = false;
+            bool detectedDisconnect = false;
+
             Window dlg = new Window();
             dlg.Title = "Confirmar Configurações de Tela";
-            dlg.Width = 430;
-            dlg.Height = 200;
-            dlg.WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            dlg.Owner = this;
+            dlg.Width = 440;
+            dlg.Height = 210;
+            // Always center on the primary screen so it is never hidden on a blacked-out secondary monitor
+            dlg.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            dlg.Topmost = true;
             dlg.ResizeMode = ResizeMode.NoResize;
             dlg.Background = new SolidColorBrush(Color.FromRgb(15, 23, 42));
             dlg.Resources.MergedDictionaries.Add(ThemeResources.BuildDarkTheme());
@@ -1538,6 +1635,16 @@ namespace TelaControl
 
             bool accepted = false;
             int secondsLeft = 15;
+            int ticksElapsed = 0;
+
+            dlg.KeyDown += delegate(object s, KeyEventArgs ke)
+            {
+                if (ke.Key == Key.Escape)
+                {
+                    accepted = false;
+                    dlg.Close();
+                }
+            };
 
             StackPanel sp = new StackPanel();
             sp.Margin = new Thickness(22);
@@ -1550,7 +1657,7 @@ namespace TelaControl
             sp.Children.Add(title);
 
             TextBlock desc = new TextBlock();
-            desc.Text = string.Format("{0}: {1} x {2} @ {3} Hz\nRevertendo automaticamente em {4} segundos...", monitor.DisplayTitle, width, height, hz, secondsLeft);
+            desc.Text = string.Format("{0}: {1} x {2} @ {3} Hz\nRevertendo automaticamente em {4} segundos... (ESC para reverter agora)", monitor.DisplayTitle, width, height, hz, secondsLeft);
             desc.FontSize = 12.5;
             desc.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
             desc.Margin = new Thickness(0, 8, 0, 18);
@@ -1585,7 +1692,19 @@ namespace TelaControl
             timer.Interval = TimeSpan.FromSeconds(1);
             timer.Tick += delegate
             {
+                ticksElapsed++;
                 secondsLeft--;
+
+                // Detect if the monitor dropped off the bus (lost connection) and auto-revert immediately
+                if (ticksElapsed >= 2 && !_controller.IsMonitorActive(monitor.DeviceName))
+                {
+                    detectedDisconnect = true;
+                    accepted = false;
+                    timer.Stop();
+                    dlg.Close();
+                    return;
+                }
+
                 if (secondsLeft <= 0)
                 {
                     timer.Stop();
@@ -1594,13 +1713,14 @@ namespace TelaControl
                 }
                 else
                 {
-                    desc.Text = string.Format("{0}: {1} x {2} @ {3} Hz\nRevertendo automaticamente em {4} segundos...", monitor.DisplayTitle, width, height, hz, secondsLeft);
+                    desc.Text = string.Format("{0}: {1} x {2} @ {3} Hz\nRevertendo automaticamente em {4} segundos... (ESC para reverter agora)", monitor.DisplayTitle, width, height, hz, secondsLeft);
                 }
             };
             timer.Start();
 
             dlg.Closed += delegate { timer.Stop(); };
             dlg.ShowDialog();
+            signalLost = detectedDisconnect;
             return accepted;
         }
 
