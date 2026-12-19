@@ -19,9 +19,14 @@ Aplicativo leve, nativo e **universal** para Windows (WPF / .NET Framework 4.x) 
 - Controle individual por tela **ou** modo **Sincronizar em todas as telas**.
 - **6 perfis rápidos**: Padrão Dia (`6500K`), Leitura (`4800K`), Noite (`3400K`), Ultra Quente (`2600K`), Cinema (`5200K`) e Foco Frio (`7800K`).
 - Controle de **resolução**, **taxa de atualização (Hz)** e **orientação (0° / 90° / 180° / 270°)** com **reversão automática de segurança em 15 segundos**.
+- **Desligar e ligar telas (individual ou em conjunto)**:
+  - **Desligar Esta Tela / Ligar Esta Tela**: corta o sinal de vídeo da tela selecionada no Windows (`SetDisplayConfig`), mantendo a tela visível no mapa e na lista com status *Desligada* para religar com 1 clique restaurando o layout original.
+  - **Apagar (Tela Preta) / Apagar Todas**: escurece instantaneamente a(s) tela(s) com preto total e brilho mínimo mantendo todas as janelas no lugar (clique duplo ou `ESC` para acender).
+  - **Standby DDC (`VCP 0xD6`)**: coloca monitores externos compatíveis em suspensão hardware via DDC/CI.
+  - **Desligar Todas**: coloca todas as telas em suspensão real (`SC_MONITORPOWER`, mova o mouse ou aperte uma tecla para acordar) e **Ligar / Acender Todas** reativa qualquer tela desligada/apagada.
 - Troca rápida de **modo de projeção** (*Estender*, *Duplicar*, *Só Tela 1*, *Só Tela 2*).
 - Botão **Identificar Telas** que exibe o número e nome de cada monitor diretamente na tela física.
-- Ícone na **Bandeja do Sistema** com menu rápido de perfis e restauração.
+- Ícone na **Bandeja do Sistema** com menu rápido de perfis, restauração e submenu **Ligar / Desligar Telas**.
 - Persistência automática de perfis por monitor em `%APPDATA%\TelaControl\settings.json`.
 
 ## Como compilar
