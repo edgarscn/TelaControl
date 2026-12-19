@@ -40,9 +40,14 @@ namespace TelaControl
         private CheckBox _restoreOnExitCheck;
         private TextBlock _statusText;
 
-        // Selected monitor info labels
+        // Selected monitor info labels & power controls
         private TextBlock _selectedTitleText;
         private TextBlock _selectedMetaText;
+        private Button _btnPowerToggle;
+        private Button _btnBlackoutToggle;
+        private Button _btnDdcStandbyToggle;
+        private Border _colorCardBorder;
+        private Border _resolutionCardBorder;
 
         // Color & Brightness controls
         private Slider _kelvinSlider;
@@ -99,6 +104,35 @@ namespace TelaControl
                 Dispatcher.Invoke(new Action(delegate
                 {
                     ResetAllMonitors();
+                }));
+            };
+            _tray.MonitorsProvider = delegate { return _monitors; };
+            _tray.ToggleMonitorPowerRequested += delegate(MonitorInfo target)
+            {
+                Dispatcher.Invoke(new Action(delegate
+                {
+                    ToggleMonitorPower(target);
+                }));
+            };
+            _tray.TurnOnAllRequested += delegate
+            {
+                Dispatcher.Invoke(new Action(delegate
+                {
+                    TurnOnAndWakeAllScreens();
+                }));
+            };
+            _tray.BlackoutAllRequested += delegate
+            {
+                Dispatcher.Invoke(new Action(delegate
+                {
+                    BlackoutAllActiveScreens();
+                }));
+            };
+            _tray.StandbyAllRequested += delegate
+            {
+                Dispatcher.Invoke(new Action(delegate
+                {
+                    TriggerSystemStandby();
                 }));
             };
             _tray.ExitRequested += delegate
@@ -275,6 +309,12 @@ namespace TelaControl
             };
             actions.Children.Add(btnRefresh);
 
+            Button btnStandbyAll = CreateButton("Desligar Todas", "DangerButton");
+            btnStandbyAll.ToolTip = "Coloca todas as telas em suspensão real (mova o mouse ou aperte uma tecla para acordar)";
+            btnStandbyAll.Margin = new Thickness(0, 0, 8, 0);
+            btnStandbyAll.Click += delegate { TriggerSystemStandby(); };
+            actions.Children.Add(btnStandbyAll);
+
             Button btnTray = CreateButton("Bandeja", "SecondaryButton");
             btnTray.Click += delegate
             {
@@ -401,6 +441,87 @@ namespace TelaControl
             mapRow.Children.Add(rightControls);
             stack.Children.Add(mapRow);
 
+            // Power controls bar for selected monitor + all monitors
+            Border powerDivider = new Border();
+            powerDivider.Height = 1;
+            powerDivider.Background = new SolidColorBrush(Color.FromRgb(30, 41, 59));
+            powerDivider.Margin = new Thickness(0, 12, 0, 10);
+            stack.Children.Add(powerDivider);
+
+            Grid powerBar = new Grid();
+            powerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            powerBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel leftPower = new StackPanel();
+            leftPower.Orientation = Orientation.Horizontal;
+            leftPower.VerticalAlignment = VerticalAlignment.Center;
+
+            TextBlock powerLbl = new TextBlock();
+            powerLbl.Text = "Energia da tela selecionada:";
+            powerLbl.FontSize = 12;
+            powerLbl.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+            powerLbl.VerticalAlignment = VerticalAlignment.Center;
+            powerLbl.Margin = new Thickness(0, 0, 10, 0);
+            leftPower.Children.Add(powerLbl);
+
+            _btnPowerToggle = CreateButton("Desligar Esta Tela", "DangerButton");
+            _btnPowerToggle.Padding = new Thickness(11, 6, 11, 6);
+            _btnPowerToggle.FontSize = 12;
+            _btnPowerToggle.Margin = new Thickness(0, 0, 8, 0);
+            _btnPowerToggle.ToolTip = "Corta o sinal de vídeo desta tela no Windows (desliga de verdade). Clique novamente em 'Ligar Esta Tela' para reativar.";
+            _btnPowerToggle.Click += delegate
+            {
+                if (_selectedMonitor != null) ToggleMonitorPower(_selectedMonitor);
+            };
+            leftPower.Children.Add(_btnPowerToggle);
+
+            _btnBlackoutToggle = CreateButton("Apagar (Tela Preta)", "SecondaryButton");
+            _btnBlackoutToggle.Padding = new Thickness(10, 6, 10, 6);
+            _btnBlackoutToggle.FontSize = 12;
+            _btnBlackoutToggle.Margin = new Thickness(0, 0, 8, 0);
+            _btnBlackoutToggle.ToolTip = "Escurece esta tela com preto total e brilho mínimo sem mover janelas (clique duplo ou ESC na tela para acender).";
+            _btnBlackoutToggle.Click += delegate
+            {
+                if (_selectedMonitor != null) ToggleBlackout(_selectedMonitor);
+            };
+            leftPower.Children.Add(_btnBlackoutToggle);
+
+            _btnDdcStandbyToggle = CreateButton("Standby DDC", "SecondaryButton");
+            _btnDdcStandbyToggle.Padding = new Thickness(10, 6, 10, 6);
+            _btnDdcStandbyToggle.FontSize = 12;
+            _btnDdcStandbyToggle.Visibility = Visibility.Collapsed;
+            _btnDdcStandbyToggle.ToolTip = "Envia comando de suspensão DDC/CI (VCP 0xD6) direto ao hardware deste monitor.";
+            _btnDdcStandbyToggle.Click += delegate
+            {
+                if (_selectedMonitor != null) ToggleDdcStandby(_selectedMonitor);
+            };
+            leftPower.Children.Add(_btnDdcStandbyToggle);
+
+            powerBar.Children.Add(leftPower);
+
+            StackPanel rightPower = new StackPanel();
+            rightPower.Orientation = Orientation.Horizontal;
+            rightPower.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(rightPower, 1);
+
+            Button btnBlackoutAll = CreateButton("Apagar Todas", "SecondaryButton");
+            btnBlackoutAll.Padding = new Thickness(10, 6, 10, 6);
+            btnBlackoutAll.FontSize = 12;
+            btnBlackoutAll.Margin = new Thickness(0, 0, 8, 0);
+            btnBlackoutAll.ToolTip = "Apaga todas as telas ativas com tela preta instantânea (clique duplo ou ESC para acender).";
+            btnBlackoutAll.Click += delegate { BlackoutAllActiveScreens(); };
+            rightPower.Children.Add(btnBlackoutAll);
+
+            Button btnTurnOnAll = CreateButton("Ligar / Acender Todas", "SuccessButton");
+            btnTurnOnAll.Padding = new Thickness(10, 6, 10, 6);
+            btnTurnOnAll.FontSize = 12;
+            btnTurnOnAll.ToolTip = "Religa qualquer tela desligada no Windows e acorda todas as telas apagadas ou em standby DDC.";
+            btnTurnOnAll.Click += delegate { TurnOnAndWakeAllScreens(); };
+            rightPower.Children.Add(btnTurnOnAll);
+
+            powerBar.Children.Add(rightPower);
+            stack.Children.Add(powerBar);
+
             card.Child = stack;
             return card;
         }
@@ -437,6 +558,7 @@ namespace TelaControl
         private UIElement BuildColorAndBrightnessCard()
         {
             Border card = CreateCard();
+            _colorCardBorder = card;
             StackPanel stack = new StackPanel();
 
             stack.Children.Add(CreateSectionTitle("TEMPERATURA DE COR & BRILHO"));
@@ -707,6 +829,7 @@ namespace TelaControl
         private UIElement BuildResolutionCard()
         {
             Border card = CreateCard();
+            _resolutionCardBorder = card;
             card.Margin = new Thickness(0, 14, 0, 0);
             StackPanel stack = new StackPanel();
 
@@ -896,11 +1019,26 @@ namespace TelaControl
             string previousKey = _selectedMonitor != null ? SettingsManager.BuildDeviceKey(_selectedMonitor) : null;
             _monitors = _controller.GetMonitors(false);
 
+            int activeCount = 0;
+            for (int i = 0; i < _monitors.Count; i++)
+            {
+                if (_monitors[i].IsActive) activeCount++;
+            }
+            int offCount = _monitors.Count - activeCount;
+
             if (_monitorCountBadge != null)
             {
-                _monitorCountBadge.Text = string.Format("• {0} {1} ativa(s) (detecção automática)",
-                    _monitors.Count,
-                    _monitors.Count == 1 ? "tela" : "telas");
+                if (offCount > 0)
+                {
+                    _monitorCountBadge.Text = string.Format("• {0} telas ({1} ativa(s), {2} desligada(s))",
+                        _monitors.Count, activeCount, offCount);
+                }
+                else
+                {
+                    _monitorCountBadge.Text = string.Format("• {0} {1} ativa(s) (detecção automática)",
+                        _monitors.Count,
+                        _monitors.Count == 1 ? "tela" : "telas");
+                }
             }
 
             if (_monitors.Count == 0)
@@ -913,6 +1051,7 @@ namespace TelaControl
             {
                 for (int i = 0; i < _monitors.Count; i++)
                 {
+                    if (!_monitors[i].IsActive) continue;
                     if (SettingsManager.TryRestoreMonitorState(_settings, _monitors[i]))
                     {
                         if (!_monitors[i].ColorState.IsDefault())
@@ -962,7 +1101,7 @@ namespace TelaControl
             for (int i = 0; i < _monitors.Count; i++)
             {
                 MonitorInfo m = _monitors[i];
-                bool isSel = (_selectedMonitor != null && m.DeviceName == _selectedMonitor.DeviceName);
+                bool isSel = (_selectedMonitor != null && SettingsManager.BuildDeviceKey(m) == SettingsManager.BuildDeviceKey(_selectedMonitor));
 
                 Button btn = new Button();
                 btn.Style = (Style)Resources["SecondaryButton"];
@@ -971,8 +1110,17 @@ namespace TelaControl
                 btn.Padding = new Thickness(12, 8, 12, 8);
                 if (isSel)
                 {
-                    btn.Background = new SolidColorBrush(Color.FromRgb(14, 52, 92));
-                    btn.BorderBrush = new SolidColorBrush(Color.FromRgb(56, 189, 248));
+                    btn.Background = m.IsActive
+                        ? new SolidColorBrush(Color.FromRgb(14, 52, 92))
+                        : new SolidColorBrush(Color.FromRgb(54, 21, 33));
+                    btn.BorderBrush = m.IsActive
+                        ? new SolidColorBrush(Color.FromRgb(56, 189, 248))
+                        : new SolidColorBrush(Color.FromRgb(251, 113, 133));
+                }
+                else if (!m.IsActive)
+                {
+                    btn.Background = new SolidColorBrush(Color.FromRgb(32, 17, 25));
+                    btn.BorderBrush = new SolidColorBrush(Color.FromRgb(102, 27, 46));
                 }
 
                 Grid g = new Grid();
@@ -985,15 +1133,17 @@ namespace TelaControl
                 numBadge.Height = 24;
                 numBadge.CornerRadius = new CornerRadius(12);
                 numBadge.Margin = new Thickness(0, 0, 10, 0);
-                numBadge.Background = isSel
-                    ? new SolidColorBrush(Color.FromRgb(56, 189, 248))
-                    : new SolidColorBrush(Color.FromRgb(30, 41, 59));
+                numBadge.Background = !m.IsActive
+                    ? new SolidColorBrush(Color.FromRgb(136, 19, 55))
+                    : (isSel
+                        ? new SolidColorBrush(Color.FromRgb(56, 189, 248))
+                        : new SolidColorBrush(Color.FromRgb(30, 41, 59)));
 
                 TextBlock numTxt = new TextBlock();
                 numTxt.Text = m.Index.ToString();
                 numTxt.FontWeight = FontWeights.Bold;
                 numTxt.FontSize = 12;
-                numTxt.Foreground = isSel ? new SolidColorBrush(Color.FromRgb(11, 17, 32)) : Brushes.White;
+                numTxt.Foreground = (isSel && m.IsActive) ? new SolidColorBrush(Color.FromRgb(11, 17, 32)) : Brushes.White;
                 numTxt.HorizontalAlignment = HorizontalAlignment.Center;
                 numTxt.VerticalAlignment = VerticalAlignment.Center;
                 numBadge.Child = numTxt;
@@ -1005,7 +1155,7 @@ namespace TelaControl
                 title.Text = m.DisplayTitle;
                 title.FontSize = 12.5;
                 title.FontWeight = FontWeights.SemiBold;
-                title.Foreground = Brushes.White;
+                title.Foreground = m.IsActive ? Brushes.White : new SolidColorBrush(Color.FromRgb(253, 164, 175));
                 title.TextTrimming = TextTrimming.CharacterEllipsis;
 
                 TextBlock sub = new TextBlock();
@@ -1018,15 +1168,36 @@ namespace TelaControl
                 g.Children.Add(info);
 
                 TextBlock kelvinTag = new TextBlock();
-                kelvinTag.Text = string.Format("{0}K", m.ColorState.TemperatureKelvin);
+                if (!m.IsActive)
+                {
+                    kelvinTag.Text = "Desligada";
+                    kelvinTag.Foreground = new SolidColorBrush(Color.FromRgb(253, 164, 175));
+                }
+                else if (m.IsBlackout)
+                {
+                    kelvinTag.Text = "Apagada";
+                    kelvinTag.Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+                }
+                else if (m.IsDdcStandby)
+                {
+                    kelvinTag.Text = "Standby";
+                    kelvinTag.Foreground = new SolidColorBrush(Color.FromRgb(251, 113, 133));
+                }
+                else
+                {
+                    kelvinTag.Text = string.Format("{0}K", m.ColorState.TemperatureKelvin);
+                    kelvinTag.Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+                }
                 kelvinTag.FontSize = 11.5;
                 kelvinTag.FontWeight = FontWeights.SemiBold;
-                kelvinTag.Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36));
                 kelvinTag.VerticalAlignment = VerticalAlignment.Center;
                 kelvinTag.Margin = new Thickness(8, 0, 0, 0);
                 Grid.SetColumn(kelvinTag, 2);
                 g.Children.Add(kelvinTag);
-                _monitorKelvinTags[m.DeviceName] = kelvinTag;
+                if (!string.IsNullOrEmpty(m.DeviceName))
+                {
+                    _monitorKelvinTags[m.DeviceName] = kelvinTag;
+                }
 
                 btn.Content = g;
                 btn.Click += delegate
@@ -1069,7 +1240,7 @@ namespace TelaControl
             for (int i = 0; i < _monitors.Count; i++)
             {
                 MonitorInfo m = _monitors[i];
-                bool isSel = (_selectedMonitor != null && m.DeviceName == _selectedMonitor.DeviceName);
+                bool isSel = (_selectedMonitor != null && SettingsManager.BuildDeviceKey(m) == SettingsManager.BuildDeviceKey(_selectedMonitor));
 
                 double x = offsetX + (m.BoundsX - minX) * scale;
                 double y = offsetY + (m.BoundsY - minY) * scale;
@@ -1081,12 +1252,31 @@ namespace TelaControl
                 box.Height = h;
                 box.CornerRadius = new CornerRadius(7);
                 box.Cursor = Cursors.Hand;
-                box.Background = isSel
-                    ? new SolidColorBrush(Color.FromRgb(14, 58, 102))
-                    : new SolidColorBrush(Color.FromRgb(23, 34, 59));
-                box.BorderBrush = isSel
-                    ? new SolidColorBrush(Color.FromRgb(56, 189, 248))
-                    : new SolidColorBrush(Color.FromRgb(51, 65, 85));
+                if (!m.IsActive)
+                {
+                    box.Background = isSel
+                        ? new SolidColorBrush(Color.FromRgb(68, 22, 36))
+                        : new SolidColorBrush(Color.FromRgb(38, 17, 25));
+                    box.BorderBrush = isSel
+                        ? new SolidColorBrush(Color.FromRgb(251, 113, 133))
+                        : new SolidColorBrush(Color.FromRgb(136, 19, 55));
+                }
+                else if (m.IsBlackout)
+                {
+                    box.Background = new SolidColorBrush(Color.FromRgb(16, 18, 24));
+                    box.BorderBrush = isSel
+                        ? new SolidColorBrush(Color.FromRgb(251, 191, 36))
+                        : new SolidColorBrush(Color.FromRgb(180, 83, 9));
+                }
+                else
+                {
+                    box.Background = isSel
+                        ? new SolidColorBrush(Color.FromRgb(14, 58, 102))
+                        : new SolidColorBrush(Color.FromRgb(23, 34, 59));
+                    box.BorderBrush = isSel
+                        ? new SolidColorBrush(Color.FromRgb(56, 189, 248))
+                        : new SolidColorBrush(Color.FromRgb(51, 65, 85));
+                }
                 box.BorderThickness = new Thickness(isSel ? 2 : 1);
 
                 StackPanel sp = new StackPanel();
@@ -1097,15 +1287,19 @@ namespace TelaControl
                 num.Text = m.MapShortLabel;
                 num.FontSize = 11;
                 num.FontWeight = FontWeights.Bold;
-                num.Foreground = Brushes.White;
+                num.Foreground = m.IsActive ? Brushes.White : new SolidColorBrush(Color.FromRgb(253, 164, 175));
                 num.HorizontalAlignment = HorizontalAlignment.Center;
                 num.TextTrimming = TextTrimming.CharacterEllipsis;
                 num.MaxWidth = Math.Max(36, w - 8);
 
                 TextBlock res = new TextBlock();
-                res.Text = string.Format("{0}×{1}", m.Width, m.Height);
+                res.Text = !m.IsActive ? "Desligada" : (m.IsBlackout ? "Apagada" : string.Format("{0}×{1}", m.Width, m.Height));
                 res.FontSize = 10;
-                res.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+                res.Foreground = !m.IsActive
+                    ? new SolidColorBrush(Color.FromRgb(251, 113, 133))
+                    : (m.IsBlackout
+                        ? new SolidColorBrush(Color.FromRgb(251, 191, 36))
+                        : new SolidColorBrush(Color.FromRgb(148, 163, 184)));
                 res.HorizontalAlignment = HorizontalAlignment.Center;
 
                 sp.Children.Add(num);
@@ -1141,6 +1335,42 @@ namespace TelaControl
                 MonitorInfo m = _selectedMonitor;
                 _selectedTitleText.Text = string.Format("Tela {0} — {1}", m.Index, m.DisplayTitle);
                 _selectedMetaText.Text = string.Format("{0} • Conexão: {1} • {2}", m.ShortBadge, m.ConnectionType, m.ResolutionSummary);
+
+                // Power buttons for selected monitor
+                if (_btnPowerToggle != null)
+                {
+                    _btnPowerToggle.Content = m.IsActive ? "Desligar Esta Tela" : "Ligar Esta Tela";
+                    _btnPowerToggle.Style = (Style)Resources[m.IsActive ? "DangerButton" : "SuccessButton"];
+                }
+                if (_btnBlackoutToggle != null)
+                {
+                    _btnBlackoutToggle.IsEnabled = m.IsActive;
+                    _btnBlackoutToggle.Content = m.IsBlackout ? "Acender Tela" : "Apagar (Tela Preta)";
+                    _btnBlackoutToggle.Style = (Style)Resources[m.IsBlackout ? "SuccessButton" : "SecondaryButton"];
+                }
+                if (_btnDdcStandbyToggle != null)
+                {
+                    if (m.IsActive && m.SupportsDdcPower)
+                    {
+                        _btnDdcStandbyToggle.Visibility = Visibility.Visible;
+                        _btnDdcStandbyToggle.Content = m.IsDdcStandby ? "Acordar DDC" : "Standby DDC";
+                        _btnDdcStandbyToggle.Style = (Style)Resources[m.IsDdcStandby ? "SuccessButton" : "SecondaryButton"];
+                    }
+                    else
+                    {
+                        _btnDdcStandbyToggle.Visibility = Visibility.Collapsed;
+                    }
+                }
+                if (_colorCardBorder != null)
+                {
+                    _colorCardBorder.IsEnabled = m.IsActive;
+                    _colorCardBorder.Opacity = m.IsActive ? 1.0 : 0.45;
+                }
+                if (_resolutionCardBorder != null)
+                {
+                    _resolutionCardBorder.IsEnabled = m.IsActive;
+                    _resolutionCardBorder.Opacity = m.IsActive ? 1.0 : 0.45;
+                }
 
                 // Color controls
                 _kelvinSlider.Value = m.ColorState.TemperatureKelvin;
@@ -1367,12 +1597,13 @@ namespace TelaControl
             {
                 for (int i = 0; i < _monitors.Count; i++)
                 {
+                    if (!_monitors[i].IsActive) continue;
                     _monitors[i].ColorState = newState.Clone();
                     _controller.ApplyColorSettings(_monitors[i]);
                     SettingsManager.SaveMonitorState(_settings, _monitors[i]);
                 }
             }
-            else
+            else if (_selectedMonitor.IsActive)
             {
                 _selectedMonitor.ColorState = newState;
                 _controller.ApplyColorSettings(_selectedMonitor);
@@ -1391,12 +1622,170 @@ namespace TelaControl
         {
             for (int i = 0; i < _monitors.Count; i++)
             {
+                MonitorInfo m = _monitors[i];
                 TextBlock tag;
-                if (_monitorKelvinTags.TryGetValue(_monitors[i].DeviceName, out tag))
+                if (!string.IsNullOrEmpty(m.DeviceName) && _monitorKelvinTags.TryGetValue(m.DeviceName, out tag))
                 {
-                    tag.Text = string.Format("{0}K", _monitors[i].ColorState.TemperatureKelvin);
+                    if (!m.IsActive) tag.Text = "Desligada";
+                    else if (m.IsBlackout) tag.Text = "Apagada";
+                    else if (m.IsDdcStandby) tag.Text = "Standby";
+                    else tag.Text = string.Format("{0}K", m.ColorState.TemperatureKelvin);
                 }
             }
+        }
+
+        // ==================== POWER ACTIONS ====================
+
+        public void ToggleMonitorPower(MonitorInfo target)
+        {
+            if (target == null) return;
+            bool turnOn = !target.IsActive;
+
+            string msg;
+            bool ok = _controller.SetMonitorPower(target, turnOn, out msg);
+            SetStatus(msg);
+
+            if (ok)
+            {
+                DispatcherTimer t = new DispatcherTimer();
+                t.Interval = TimeSpan.FromMilliseconds(550);
+                t.Tick += delegate
+                {
+                    t.Stop();
+                    RefreshMonitors(false);
+                };
+                t.Start();
+            }
+            else
+            {
+                MessageBox.Show(this, msg, "TelaControl — Energia das Telas", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+
+        private void ToggleBlackout(MonitorInfo target)
+        {
+            if (target == null || !target.IsActive) return;
+            bool enable = !target.IsBlackout;
+            _controller.SetBlackout(target, enable, delegate(MonitorInfo woken)
+            {
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    RebuildMonitorSelectorButtons();
+                    RenderMonitorMap();
+                    LoadSelectedMonitorIntoUi();
+                    SetStatus(string.Format("{0} acesa.", woken.DisplayTitle));
+                }));
+            });
+
+            RebuildMonitorSelectorButtons();
+            RenderMonitorMap();
+            LoadSelectedMonitorIntoUi();
+            SetStatus(enable
+                ? string.Format("{0} apagada (clique duplo ou ESC na tela para acender).", target.DisplayTitle)
+                : string.Format("{0} acesa.", target.DisplayTitle));
+        }
+
+        private void ToggleDdcStandby(MonitorInfo target)
+        {
+            if (target == null || !target.IsActive || !target.SupportsDdcPower) return;
+            bool nextStandby = !target.IsDdcStandby;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool ok = _controller.SetDdcPowerStandby(target, nextStandby);
+                Dispatcher.BeginInvoke(new Action(delegate
+                {
+                    RebuildMonitorSelectorButtons();
+                    LoadSelectedMonitorIntoUi();
+                    if (ok)
+                    {
+                        SetStatus(nextStandby
+                            ? string.Format("{0} colocada em Standby DDC/CI.", target.DisplayTitle)
+                            : string.Format("Comando para acordar enviado para {0}.", target.DisplayTitle));
+                    }
+                    else
+                    {
+                        SetStatus(string.Format("O monitor {0} não respondeu ao comando Standby DDC/CI.", target.DisplayTitle));
+                    }
+                }));
+            });
+        }
+
+        public void BlackoutAllActiveScreens()
+        {
+            int count = 0;
+            for (int i = 0; i < _monitors.Count; i++)
+            {
+                MonitorInfo m = _monitors[i];
+                if (m.IsActive && !m.IsBlackout)
+                {
+                    _controller.SetBlackout(m, true, delegate(MonitorInfo woken)
+                    {
+                        Dispatcher.BeginInvoke(new Action(delegate
+                        {
+                            RebuildMonitorSelectorButtons();
+                            RenderMonitorMap();
+                            LoadSelectedMonitorIntoUi();
+                            SetStatus(string.Format("{0} acesa.", woken.DisplayTitle));
+                        }));
+                    });
+                    count++;
+                }
+            }
+            RebuildMonitorSelectorButtons();
+            RenderMonitorMap();
+            LoadSelectedMonitorIntoUi();
+            if (count > 0)
+            {
+                SetStatus(string.Format("{0} tela(s) apagada(s) (clique duplo ou ESC em qualquer tela para acender).", count));
+            }
+        }
+
+        public void TurnOnAndWakeAllScreens()
+        {
+            bool anyOff = false;
+            for (int i = 0; i < _monitors.Count; i++)
+            {
+                MonitorInfo m = _monitors[i];
+                if (!m.IsActive) anyOff = true;
+                if (m.IsBlackout)
+                {
+                    _controller.SetBlackout(m, false, null);
+                }
+                if (m.IsActive && m.SupportsDdcPower && m.IsDdcStandby)
+                {
+                    MonitorInfo captured = m;
+                    ThreadPool.QueueUserWorkItem(delegate { _controller.SetDdcPowerStandby(captured, false); });
+                }
+            }
+
+            if (anyOff)
+            {
+                string msg;
+                _controller.TurnOnAllMonitors(out msg);
+                SetStatus(msg);
+                DispatcherTimer t = new DispatcherTimer();
+                t.Interval = TimeSpan.FromMilliseconds(600);
+                t.Tick += delegate
+                {
+                    t.Stop();
+                    RefreshMonitors(false);
+                };
+                t.Start();
+            }
+            else
+            {
+                RebuildMonitorSelectorButtons();
+                RenderMonitorMap();
+                LoadSelectedMonitorIntoUi();
+                SetStatus("Todas as telas estão ligadas e acesas.");
+            }
+        }
+
+        public void TriggerSystemStandby()
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            _controller.TurnOffAllDisplaysStandby(hwnd);
+            SetStatus("Colocando todas as telas em standby... mova o mouse ou pressione qualquer tecla para acordar.");
         }
 
         private void OnHwBrightnessSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1484,6 +1873,7 @@ namespace TelaControl
             for (int i = 0; i < targets.Count; i++)
             {
                 MonitorInfo m = targets[i];
+                if (!m.IsActive) continue;
                 m.ColorState.TemperatureKelvin = preset.TemperatureKelvin;
                 m.ColorState.SoftwareBrightness = preset.SoftwareBrightness;
                 m.ColorState.Gamma = preset.Gamma;
@@ -1752,7 +2142,18 @@ namespace TelaControl
             {
                 for (int i = 0; i < _monitors.Count; i++)
                 {
-                    _controller.ResetColorSettings(_monitors[i]);
+                    if (_monitors[i].IsActive)
+                    {
+                        _controller.ResetColorSettings(_monitors[i]);
+                    }
+                }
+            }
+
+            for (int i = 0; i < _monitors.Count; i++)
+            {
+                if (_monitors[i].IsBlackout)
+                {
+                    _controller.SetBlackout(_monitors[i], false, null);
                 }
             }
 

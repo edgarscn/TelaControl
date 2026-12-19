@@ -105,7 +105,13 @@ namespace TelaControl
         public string AdapterName { get; set; }
         public bool IsPrimary { get; set; }
         public bool IsInternal { get; set; }
+        public bool IsActive { get; set; }
         public string ConnectionType { get; set; }
+
+        // Windows DisplayConfig identifiers for individual screen power on/off
+        public NativeDisplayApi.LUID AdapterId { get; set; }
+        public uint SourceId { get; set; }
+        public uint TargetId { get; set; }
 
         public int BoundsX { get; set; }
         public int BoundsY { get; set; }
@@ -125,6 +131,10 @@ namespace TelaControl
         public string WmiInstanceName { get; set; }
         public bool SupportsDdcBrightness { get; set; }
         public bool SupportsDdcContrast { get; set; }
+        public bool SupportsDdcPower { get; set; }
+        public bool IsDdcStandby { get; set; }
+        public bool IsBlackout { get; set; }
+        public int SavedHardwareBrightnessBeforeBlackout { get; set; }
         public int HardwareBrightness { get; set; }
         public int HardwareBrightnessMin { get; set; }
         public int HardwareBrightnessMax { get; set; }
@@ -139,9 +149,11 @@ namespace TelaControl
 
         public MonitorInfo()
         {
+            IsActive = true;
             SupportedModes = new List<DisplayModeInfo>();
             ColorState = new MonitorColorState();
             HardwareBrightness = 75;
+            SavedHardwareBrightnessBeforeBlackout = 75;
             HardwareBrightnessMin = 0;
             HardwareBrightnessMax = 100;
             HardwareContrast = 50;
@@ -186,6 +198,18 @@ namespace TelaControl
             get
             {
                 string role = IsInternal ? "Tela Integrada" : ("Monitor • " + ConnectionType);
+                if (!IsActive)
+                {
+                    return role + " • Desligada";
+                }
+                if (IsBlackout)
+                {
+                    return role + " • Apagada";
+                }
+                if (IsDdcStandby)
+                {
+                    return role + " • Standby DDC";
+                }
                 if (IsPrimary)
                 {
                     return role + " • Principal";
@@ -209,6 +233,14 @@ namespace TelaControl
         {
             get
             {
+                if (!IsActive)
+                {
+                    if (Width > 0 && Height > 0)
+                    {
+                        return string.Format("{0} x {1} • Desligada", Width, Height);
+                    }
+                    return "Desligada (sem sinal)";
+                }
                 return string.Format("{0} x {1} @ {2} Hz", Width, Height, RefreshRate);
             }
         }

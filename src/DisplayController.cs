@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -17,14 +18,29 @@ namespace TelaControl
         {
             public string FriendlyName;
             public string MonitorDevicePath;
+            public string GdiDeviceName;
             public bool IsInternal;
+            public bool IsActive;
             public string ConnectionType;
             public int NativeWidth;
             public int NativeHeight;
             public int NativeRefreshRate;
+            public NativeDisplayApi.LUID AdapterId;
+            public uint SourceId;
+            public uint TargetId;
+        }
+
+        private class TopologySnapshot
+        {
+            public NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[] Paths;
+            public NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[] Modes;
+            public HashSet<string> TargetIds;
         }
 
         private readonly Dictionary<string, Window> _colorOverlays = new Dictionary<string, Window>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Window> _blackoutOverlays = new Dictionary<string, Window>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, MonitorInfo> _lastKnownMonitors = new Dictionary<string, MonitorInfo>(StringComparer.OrdinalIgnoreCase);
+        private TopologySnapshot _fullTopologySnapshot;
 
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -46,7 +62,9 @@ namespace TelaControl
         public List<MonitorInfo> GetMonitors(bool probeHardwareSync)
         {
             Dictionary<string, TargetMeta> metaMap = QueryTargetMetadata();
+            List<TargetMeta> allConnectedTargets = QueryAllConnectedTargets();
             List<MonitorInfo> monitors = new List<MonitorInfo>();
+            HashSet<string> activeTargetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int counter = 0;
 
             NativeDisplayApi.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero,
@@ -109,6 +127,20 @@ namespace TelaControl
                         m.NativeWidth = meta.NativeWidth;
                         m.NativeHeight = meta.NativeHeight;
                         m.NativeRefreshRate = meta.NativeRefreshRate;
+                        m.AdapterId = meta.AdapterId;
+                        m.SourceId = meta.SourceId;
+                        m.TargetId = meta.TargetId;
+                    }
+                    m.IsActive = true;
+
+                    // Preserve live blackout/DDC standby flags across refreshes
+                    string cacheKey = BuildMonitorCacheKey(m);
+                    MonitorInfo prevCached;
+                    if (_lastKnownMonitors.TryGetValue(cacheKey, out prevCached))
+                    {
+                        m.IsBlackout = prevCached.IsBlackout && _blackoutOverlays.ContainsKey(m.DeviceName);
+                        m.SavedHardwareBrightnessBeforeBlackout = prevCached.SavedHardwareBrightnessBeforeBlackout;
+                        m.IsDdcStandby = prevCached.IsDdcStandby;
                     }
 
                     if (string.IsNullOrEmpty(m.FriendlyName) ||
@@ -138,11 +170,74 @@ namespace TelaControl
                     }
 
                     monitors.Add(m);
+                    if (!string.IsNullOrEmpty(m.MonitorDevicePath))
+                    {
+                        activeTargetKeys.Add(m.MonitorDevicePath);
+                    }
+                    activeTargetKeys.Add(BuildAdapterTargetKey(m.AdapterId, m.TargetId));
                     return true;
                 },
                 IntPtr.Zero);
 
-            // Sort consistently across any PC: Primary first, then left-to-right, top-to-bottom
+            // Include physically connected monitors currently turned OFF (disconnected in Windows)
+            int inactiveRightOffset = 0;
+            for (int i = 0; i < allConnectedTargets.Count; i++)
+            {
+                TargetMeta tgt = allConnectedTargets[i];
+                string targetKey = !string.IsNullOrEmpty(tgt.MonitorDevicePath)
+                    ? tgt.MonitorDevicePath
+                    : BuildAdapterTargetKey(tgt.AdapterId, tgt.TargetId);
+                if (activeTargetKeys.Contains(targetKey) ||
+                    activeTargetKeys.Contains(BuildAdapterTargetKey(tgt.AdapterId, tgt.TargetId)))
+                {
+                    continue;
+                }
+
+                MonitorInfo offMon = new MonitorInfo();
+                offMon.IsActive = false;
+                offMon.IsPrimary = false;
+                offMon.IsInternal = tgt.IsInternal;
+                offMon.ConnectionType = tgt.ConnectionType;
+                offMon.FriendlyName = !string.IsNullOrEmpty(tgt.FriendlyName)
+                    ? tgt.FriendlyName
+                    : (tgt.IsInternal ? "Tela do Notebook" : "Monitor Externo");
+                offMon.MonitorDevicePath = tgt.MonitorDevicePath;
+                offMon.DeviceName = !string.IsNullOrEmpty(tgt.GdiDeviceName)
+                    ? tgt.GdiDeviceName
+                    : ("OFF_" + tgt.TargetId);
+                offMon.AdapterId = tgt.AdapterId;
+                offMon.SourceId = tgt.SourceId;
+                offMon.TargetId = tgt.TargetId;
+                offMon.NativeWidth = tgt.NativeWidth;
+                offMon.NativeHeight = tgt.NativeHeight;
+                offMon.NativeRefreshRate = tgt.NativeRefreshRate;
+                offMon.HardwareProbeCompleted = true;
+
+                MonitorInfo cached;
+                if (!string.IsNullOrEmpty(tgt.MonitorDevicePath) &&
+                    _lastKnownMonitors.TryGetValue(tgt.MonitorDevicePath, out cached))
+                {
+                    offMon.BoundsX = cached.BoundsX;
+                    offMon.BoundsY = cached.BoundsY;
+                    offMon.Width = cached.Width;
+                    offMon.Height = cached.Height;
+                    offMon.RefreshRate = cached.RefreshRate;
+                    offMon.AdapterName = cached.AdapterName;
+                }
+                else
+                {
+                    offMon.Width = tgt.NativeWidth > 0 ? tgt.NativeWidth : 1920;
+                    offMon.Height = tgt.NativeHeight > 0 ? tgt.NativeHeight : 1080;
+                    offMon.RefreshRate = tgt.NativeRefreshRate > 0 ? tgt.NativeRefreshRate : 60;
+                    offMon.BoundsX = 100000 + (inactiveRightOffset * 2000);
+                    offMon.BoundsY = 0;
+                    inactiveRightOffset++;
+                }
+
+                monitors.Add(offMon);
+            }
+
+            // Sort consistently across any PC: Internal first, then Primary, then left-to-right, top-to-bottom
             monitors.Sort(delegate(MonitorInfo a, MonitorInfo b)
             {
                 if (a.IsInternal != b.IsInternal) return a.IsInternal ? -1 : 1;
@@ -152,9 +247,19 @@ namespace TelaControl
                 return a.BoundsY.CompareTo(b.BoundsY);
             });
 
+            int activeCount = 0;
             for (int i = 0; i < monitors.Count; i++)
             {
                 monitors[i].Index = i + 1;
+                if (monitors[i].IsActive)
+                {
+                    activeCount++;
+                    string key = BuildMonitorCacheKey(monitors[i]);
+                    if (!string.IsNullOrEmpty(key))
+                    {
+                        _lastKnownMonitors[key] = monitors[i];
+                    }
+                }
                 if (!monitors[i].IsInternal &&
                     monitors[i].FriendlyName != null &&
                     monitors[i].FriendlyName.StartsWith("Monitor ", StringComparison.OrdinalIgnoreCase))
@@ -168,7 +273,13 @@ namespace TelaControl
                 }
             }
 
-            // Close stale overlays belonging to disconnected monitors
+            // Capture full multi-monitor topology snapshot when all physically connected displays are active
+            if (monitors.Count > 1 && activeCount == monitors.Count)
+            {
+                CaptureFullTopologySnapshot();
+            }
+
+            // Close stale overlays belonging to disconnected or turned-off monitors
             CleanupDisconnectedOverlays(monitors);
 
             return monitors;
@@ -180,6 +291,11 @@ namespace TelaControl
             for (int i = 0; i < monitors.Count; i++)
             {
                 MonitorInfo target = monitors[i];
+                if (!target.IsActive)
+                {
+                    target.HardwareProbeCompleted = true;
+                    continue;
+                }
                 ThreadPool.QueueUserWorkItem(delegate
                 {
                     ProbeHardwareBrightness(target);
@@ -229,8 +345,13 @@ namespace TelaControl
                         TargetMeta meta = new TargetMeta();
                         meta.FriendlyName = tgt.monitorFriendlyDeviceName;
                         meta.MonitorDevicePath = tgt.monitorDevicePath;
+                        meta.GdiDeviceName = src.viewGdiDeviceName;
                         meta.IsInternal = NativeDisplayApi.IsInternalTechnology(tgt.outputTechnology);
+                        meta.IsActive = true;
                         meta.ConnectionType = NativeDisplayApi.DescribeOutputTechnology(tgt.outputTechnology);
+                        meta.AdapterId = paths[i].targetInfo.adapterId;
+                        meta.SourceId = paths[i].sourceInfo.id;
+                        meta.TargetId = paths[i].targetInfo.id;
 
                         // Query exact EDID hardware preferred (native) resolution for this target
                         NativeDisplayApi.DISPLAYCONFIG_TARGET_PREFERRED_MODE pref = new NativeDisplayApi.DISPLAYCONFIG_TARGET_PREFERRED_MODE();
@@ -260,6 +381,172 @@ namespace TelaControl
             }
 
             return map;
+        }
+
+        private List<TargetMeta> QueryAllConnectedTargets()
+        {
+            List<TargetMeta> result = new List<TargetMeta>();
+            Dictionary<string, TargetMeta> byId = new Dictionary<string, TargetMeta>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                uint pathCount;
+                uint modeCount;
+                int res = NativeDisplayApi.GetDisplayConfigBufferSizes(NativeDisplayApi.QDC_ALL_PATHS, out pathCount, out modeCount);
+                if (res != 0 || pathCount == 0) return result;
+
+                NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[] paths = new NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[pathCount];
+                NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[] modes = new NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[modeCount];
+                res = NativeDisplayApi.QueryDisplayConfig(NativeDisplayApi.QDC_ALL_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+                if (res != 0) return result;
+
+                for (int i = 0; i < pathCount; i++)
+                {
+                    if (!paths[i].targetInfo.targetAvailable) continue;
+
+                    NativeDisplayApi.DISPLAYCONFIG_TARGET_DEVICE_NAME tgt = new NativeDisplayApi.DISPLAYCONFIG_TARGET_DEVICE_NAME();
+                    tgt.header.type = NativeDisplayApi.DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+                    tgt.header.size = (uint)Marshal.SizeOf(typeof(NativeDisplayApi.DISPLAYCONFIG_TARGET_DEVICE_NAME));
+                    tgt.header.adapterId = paths[i].targetInfo.adapterId;
+                    tgt.header.id = paths[i].targetInfo.id;
+                    if (NativeDisplayApi.DisplayConfigGetDeviceInfo(ref tgt) != 0) continue;
+
+                    string uid = !string.IsNullOrEmpty(tgt.monitorDevicePath)
+                        ? tgt.monitorDevicePath
+                        : BuildAdapterTargetKey(paths[i].targetInfo.adapterId, paths[i].targetInfo.id);
+
+                    bool isActive = (paths[i].flags & NativeDisplayApi.DISPLAYCONFIG_PATH_ACTIVE) != 0;
+                    TargetMeta existing;
+                    if (byId.TryGetValue(uid, out existing))
+                    {
+                        if (existing.IsActive || !isActive) continue;
+                    }
+
+                    NativeDisplayApi.DISPLAYCONFIG_SOURCE_DEVICE_NAME src = new NativeDisplayApi.DISPLAYCONFIG_SOURCE_DEVICE_NAME();
+                    src.header.type = NativeDisplayApi.DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                    src.header.size = (uint)Marshal.SizeOf(typeof(NativeDisplayApi.DISPLAYCONFIG_SOURCE_DEVICE_NAME));
+                    src.header.adapterId = paths[i].sourceInfo.adapterId;
+                    src.header.id = paths[i].sourceInfo.id;
+                    string gdiName = (NativeDisplayApi.DisplayConfigGetDeviceInfo(ref src) == 0) ? src.viewGdiDeviceName : "";
+
+                    TargetMeta meta = new TargetMeta();
+                    meta.FriendlyName = tgt.monitorFriendlyDeviceName;
+                    meta.MonitorDevicePath = tgt.monitorDevicePath;
+                    meta.GdiDeviceName = gdiName;
+                    meta.IsInternal = NativeDisplayApi.IsInternalTechnology(tgt.outputTechnology);
+                    meta.IsActive = isActive;
+                    meta.ConnectionType = NativeDisplayApi.DescribeOutputTechnology(tgt.outputTechnology);
+                    meta.AdapterId = paths[i].targetInfo.adapterId;
+                    meta.SourceId = paths[i].sourceInfo.id;
+                    meta.TargetId = paths[i].targetInfo.id;
+
+                    NativeDisplayApi.DISPLAYCONFIG_TARGET_PREFERRED_MODE pref = new NativeDisplayApi.DISPLAYCONFIG_TARGET_PREFERRED_MODE();
+                    pref.header.type = NativeDisplayApi.DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE;
+                    pref.header.size = (uint)Marshal.SizeOf(typeof(NativeDisplayApi.DISPLAYCONFIG_TARGET_PREFERRED_MODE));
+                    pref.header.adapterId = paths[i].targetInfo.adapterId;
+                    pref.header.id = paths[i].targetInfo.id;
+                    if (NativeDisplayApi.DisplayConfigGetDeviceInfo(ref pref) == 0 && pref.width > 0 && pref.height > 0)
+                    {
+                        meta.NativeWidth = (int)pref.width;
+                        meta.NativeHeight = (int)pref.height;
+                        if (pref.targetMode.vSyncFreq.Denominator > 0)
+                        {
+                            meta.NativeRefreshRate = (int)Math.Round(
+                                (double)pref.targetMode.vSyncFreq.Numerator / pref.targetMode.vSyncFreq.Denominator);
+                        }
+                    }
+
+                    byId[uid] = meta;
+                }
+
+                foreach (TargetMeta item in byId.Values)
+                {
+                    result.Add(item);
+                }
+            }
+            catch
+            {
+                // Best effort
+            }
+            return result;
+        }
+
+        private void CaptureFullTopologySnapshot()
+        {
+            try
+            {
+                uint pathCount;
+                uint modeCount;
+                if (NativeDisplayApi.GetDisplayConfigBufferSizes(NativeDisplayApi.QDC_ONLY_ACTIVE_PATHS, out pathCount, out modeCount) != 0)
+                    return;
+
+                NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[] paths = new NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[pathCount];
+                NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[] modes = new NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[modeCount];
+                if (NativeDisplayApi.QueryDisplayConfig(NativeDisplayApi.QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+                    return;
+
+                HashSet<string> ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < pathCount; i++)
+                {
+                    ids.Add(GetPathTargetKey(paths[i]));
+                }
+
+                NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[] savedPaths = new NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[pathCount];
+                Array.Copy(paths, savedPaths, (int)pathCount);
+                NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[] savedModes = new NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[modeCount];
+                Array.Copy(modes, savedModes, (int)modeCount);
+
+                TopologySnapshot snap = new TopologySnapshot();
+                snap.Paths = savedPaths;
+                snap.Modes = savedModes;
+                snap.TargetIds = ids;
+                _fullTopologySnapshot = snap;
+            }
+            catch { }
+        }
+
+        private static string BuildMonitorCacheKey(MonitorInfo m)
+        {
+            if (m == null) return string.Empty;
+            if (!string.IsNullOrEmpty(m.MonitorDevicePath)) return m.MonitorDevicePath;
+            return BuildAdapterTargetKey(m.AdapterId, m.TargetId);
+        }
+
+        private static string BuildAdapterTargetKey(NativeDisplayApi.LUID adapterId, uint targetId)
+        {
+            return string.Format("TGT:{0}:{1}:{2}", adapterId.HighPart, adapterId.LowPart, targetId);
+        }
+
+        private static string BuildSourceKey(NativeDisplayApi.LUID adapterId, uint sourceId)
+        {
+            return string.Format("SRC:{0}:{1}:{2}", adapterId.HighPart, adapterId.LowPart, sourceId);
+        }
+
+        private static string GetPathTargetKey(NativeDisplayApi.DISPLAYCONFIG_PATH_INFO path)
+        {
+            NativeDisplayApi.DISPLAYCONFIG_TARGET_DEVICE_NAME tgt = new NativeDisplayApi.DISPLAYCONFIG_TARGET_DEVICE_NAME();
+            tgt.header.type = NativeDisplayApi.DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            tgt.header.size = (uint)Marshal.SizeOf(typeof(NativeDisplayApi.DISPLAYCONFIG_TARGET_DEVICE_NAME));
+            tgt.header.adapterId = path.targetInfo.adapterId;
+            tgt.header.id = path.targetInfo.id;
+            if (NativeDisplayApi.DisplayConfigGetDeviceInfo(ref tgt) == 0 && !string.IsNullOrEmpty(tgt.monitorDevicePath))
+            {
+                return tgt.monitorDevicePath;
+            }
+            return BuildAdapterTargetKey(path.targetInfo.adapterId, path.targetInfo.id);
+        }
+
+        private static bool PathMatchesMonitor(NativeDisplayApi.DISPLAYCONFIG_PATH_INFO path, MonitorInfo target)
+        {
+            if (target == null) return false;
+            string pathKey = GetPathTargetKey(path);
+            if (!string.IsNullOrEmpty(target.MonitorDevicePath) &&
+                string.Equals(pathKey, target.MonitorDevicePath, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return path.targetInfo.adapterId.LowPart == target.AdapterId.LowPart &&
+                   path.targetInfo.adapterId.HighPart == target.AdapterId.HighPart &&
+                   path.targetInfo.id == target.TargetId;
         }
 
         private List<DisplayModeInfo> EnumerateSupportedModes(string deviceName, int nativeWidth, int nativeHeight)
@@ -319,6 +606,11 @@ namespace TelaControl
         public void ProbeHardwareBrightness(MonitorInfo monitor)
         {
             if (monitor == null) return;
+            if (!monitor.IsActive)
+            {
+                monitor.HardwareProbeCompleted = true;
+                return;
+            }
 
             // 1. Try WMI for internal laptop panel (matching InstanceName when multiple internal panels exist)
             if (monitor.IsInternal)
@@ -370,6 +662,15 @@ namespace TelaControl
                                     monitor.HardwareContrastMin = (int)minC;
                                     monitor.HardwareContrastMax = (int)maxC;
                                     monitor.HardwareContrast = (int)curC;
+                                }
+
+                                uint vctTmp, curP, maxP;
+                                if (!monitor.SupportsDdcPower &&
+                                    NativeDisplayApi.GetVCPFeatureAndVCPFeatureReply(pMonitors[i].hPhysicalMonitor, NativeDisplayApi.VCP_POWER_MODE, out vctTmp, out curP, out maxP) &&
+                                    maxP > 0)
+                                {
+                                    monitor.SupportsDdcPower = true;
+                                    monitor.IsDdcStandby = (curP >= 2);
                                 }
                             }
                         }
@@ -472,7 +773,7 @@ namespace TelaControl
 
         public bool SetHardwareBrightness(MonitorInfo monitor, int value)
         {
-            if (monitor == null) return false;
+            if (monitor == null || !monitor.IsActive) return false;
             int clamped = Math.Max(monitor.HardwareBrightnessMin, Math.Min(monitor.HardwareBrightnessMax, value));
 
             if (monitor.SupportsWmiBrightness)
@@ -549,7 +850,7 @@ namespace TelaControl
 
         public bool SetHardwareContrast(MonitorInfo monitor, int value)
         {
-            if (monitor == null || !monitor.SupportsDdcContrast) return false;
+            if (monitor == null || !monitor.IsActive || !monitor.SupportsDdcContrast) return false;
             int clamped = Math.Max(monitor.HardwareContrastMin, Math.Min(monitor.HardwareContrastMax, value));
 
             try
@@ -641,7 +942,7 @@ namespace TelaControl
 
         public bool ApplyColorSettings(MonitorInfo monitor)
         {
-            if (monitor == null) return false;
+            if (monitor == null || !monitor.IsActive) return false;
             MonitorColorState s = monitor.ColorState;
 
             double kr, kg, kb;
@@ -816,14 +1117,17 @@ namespace TelaControl
             }));
         }
 
-        private void CleanupDisconnectedOverlays(List<MonitorInfo> activeMonitors)
+        private void CleanupDisconnectedOverlays(List<MonitorInfo> allMonitors)
         {
-            if (Application.Current == null || _colorOverlays.Count == 0) return;
+            if (Application.Current == null || (_colorOverlays.Count == 0 && _blackoutOverlays.Count == 0)) return;
 
             HashSet<string> active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < activeMonitors.Count; i++)
+            for (int i = 0; i < allMonitors.Count; i++)
             {
-                active.Add(activeMonitors[i].DeviceName);
+                if (allMonitors[i].IsActive && !string.IsNullOrEmpty(allMonitors[i].DeviceName))
+                {
+                    active.Add(allMonitors[i].DeviceName);
+                }
             }
 
             Application.Current.Dispatcher.Invoke(new Action(delegate
@@ -841,6 +1145,20 @@ namespace TelaControl
                 {
                     _colorOverlays.Remove(staleKeys[i]);
                 }
+
+                List<string> staleBlackouts = new List<string>();
+                foreach (KeyValuePair<string, Window> kv in _blackoutOverlays)
+                {
+                    if (!active.Contains(kv.Key))
+                    {
+                        try { kv.Value.Close(); } catch { }
+                        staleBlackouts.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < staleBlackouts.Count; i++)
+                {
+                    _blackoutOverlays.Remove(staleBlackouts[i]);
+                }
             }));
         }
 
@@ -854,12 +1172,18 @@ namespace TelaControl
                     try { kv.Value.Close(); } catch { }
                 }
                 _colorOverlays.Clear();
+
+                foreach (KeyValuePair<string, Window> kv in _blackoutOverlays)
+                {
+                    try { kv.Value.Close(); } catch { }
+                }
+                _blackoutOverlays.Clear();
             }));
         }
 
         public void ResetColorSettings(MonitorInfo monitor)
         {
-            if (monitor == null) return;
+            if (monitor == null || !monitor.IsActive) return;
             monitor.ColorState = new MonitorColorState();
             monitor.LastGammaUsedOverlay = false;
             HideColorOverlay(monitor.DeviceName);
@@ -1057,6 +1381,490 @@ namespace TelaControl
             return res == 0;
         }
 
+        // ==================== POWER MANAGEMENT: REAL OFF/ON, BLACKOUT, DDC STANDBY, SYSTEM STANDBY ====================
+
+        public bool SetMonitorPower(MonitorInfo target, bool turnOn, out string message)
+        {
+            if (target == null)
+            {
+                message = "Nenhuma tela selecionada.";
+                return false;
+            }
+
+            if (turnOn)
+            {
+                return EnableMonitorPath(target, out message);
+            }
+
+            return DisableMonitorPath(target, out message);
+        }
+
+        private bool DisableMonitorPath(MonitorInfo target, out string message)
+        {
+            try
+            {
+                uint pathCount;
+                uint modeCount;
+                int rc = NativeDisplayApi.GetDisplayConfigBufferSizes(NativeDisplayApi.QDC_ONLY_ACTIVE_PATHS, out pathCount, out modeCount);
+                if (rc != 0)
+                {
+                    message = string.Format("Falha ao consultar telas ativas (código {0}).", rc);
+                    return false;
+                }
+
+                NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[] paths = new NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[pathCount];
+                NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[] modes = new NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[modeCount];
+                rc = NativeDisplayApi.QueryDisplayConfig(NativeDisplayApi.QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+                if (rc != 0)
+                {
+                    message = string.Format("Falha ao ler topologia das telas (código {0}).", rc);
+                    return false;
+                }
+
+                if (pathCount <= 1)
+                {
+                    message = "Não é possível desligar a única tela ativa no Windows. Use 'Desligar Todas' (Standby) para colocar todas as telas em suspensão.";
+                    return false;
+                }
+
+                List<NativeDisplayApi.DISPLAYCONFIG_PATH_INFO> remaining = new List<NativeDisplayApi.DISPLAYCONFIG_PATH_INFO>();
+                bool removed = false;
+                for (int i = 0; i < pathCount; i++)
+                {
+                    if (!removed && PathMatchesMonitor(paths[i], target))
+                    {
+                        removed = true;
+                        continue;
+                    }
+                    remaining.Add(paths[i]);
+                }
+
+                if (!removed)
+                {
+                    message = string.Format("{0} já está desligada.", target.DisplayTitle);
+                    return true;
+                }
+
+                if (remaining.Count == 0)
+                {
+                    message = "Pelo menos uma tela precisa permanecer ativa no Windows. Use 'Desligar Todas' para suspender todas.";
+                    return false;
+                }
+
+                // Close any blackout or color overlay on the monitor being powered off
+                SetBlackout(target, false, null);
+                HideColorOverlay(target.DeviceName);
+
+                // Ensure at least one remaining active source sits at desktop origin (0, 0)
+                EnsurePrimaryOrigin(remaining, modes, (int)modeCount);
+
+                NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[] newPaths = remaining.ToArray();
+                uint flags = NativeDisplayApi.SDC_APPLY | NativeDisplayApi.SDC_USE_SUPPLIED_DISPLAY_CONFIG |
+                             NativeDisplayApi.SDC_ALLOW_CHANGES | NativeDisplayApi.SDC_SAVE_TO_DATABASE;
+
+                rc = NativeDisplayApi.SetDisplayConfig((uint)newPaths.Length, newPaths, modeCount, modes, flags);
+                if (rc != 0)
+                {
+                    for (int i = 0; i < newPaths.Length; i++)
+                    {
+                        newPaths[i].sourceInfo.modeInfoIdx = NativeDisplayApi.DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                        newPaths[i].targetInfo.modeInfoIdx = NativeDisplayApi.DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    }
+                    rc = NativeDisplayApi.SetDisplayConfig((uint)newPaths.Length, newPaths, 0, null, flags);
+                }
+
+                if (rc == 0)
+                {
+                    message = string.Format("{0} desligada (sinal de vídeo cortado no Windows).", target.DisplayTitle);
+                    return true;
+                }
+
+                message = string.Format("O Windows não permitiu desligar {0} (código {1}).", target.DisplayTitle, rc);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                message = "Erro ao desligar tela: " + ex.Message;
+                return false;
+            }
+        }
+
+        private bool EnableMonitorPath(MonitorInfo target, out string message)
+        {
+            try
+            {
+                uint pathCount;
+                uint modeCount;
+                int rc = NativeDisplayApi.GetDisplayConfigBufferSizes(NativeDisplayApi.QDC_ALL_PATHS, out pathCount, out modeCount);
+                if (rc != 0)
+                {
+                    message = string.Format("Falha ao consultar saídas de vídeo (código {0}).", rc);
+                    return false;
+                }
+
+                NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[] allPaths = new NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[pathCount];
+                NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[] allModes = new NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[modeCount];
+                rc = NativeDisplayApi.QueryDisplayConfig(NativeDisplayApi.QDC_ALL_PATHS, ref pathCount, allPaths, ref modeCount, allModes, IntPtr.Zero);
+                if (rc != 0)
+                {
+                    message = string.Format("Falha ao ler saídas de vídeo (código {0}).", rc);
+                    return false;
+                }
+
+                List<NativeDisplayApi.DISPLAYCONFIG_PATH_INFO> activePaths = new List<NativeDisplayApi.DISPLAYCONFIG_PATH_INFO>();
+                HashSet<string> usedSources = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> targetSetAfterEnable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                for (int i = 0; i < pathCount; i++)
+                {
+                    if ((allPaths[i].flags & NativeDisplayApi.DISPLAYCONFIG_PATH_ACTIVE) != 0)
+                    {
+                        if (PathMatchesMonitor(allPaths[i], target))
+                        {
+                            message = string.Format("{0} já está ligada.", target.DisplayTitle);
+                            return true;
+                        }
+                        NativeDisplayApi.DISPLAYCONFIG_PATH_INFO p = allPaths[i];
+                        p.sourceInfo.modeInfoIdx = NativeDisplayApi.DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                        p.targetInfo.modeInfoIdx = NativeDisplayApi.DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                        activePaths.Add(p);
+                        usedSources.Add(BuildSourceKey(p.sourceInfo.adapterId, p.sourceInfo.id));
+                        targetSetAfterEnable.Add(GetPathTargetKey(p));
+                    }
+                }
+
+                targetSetAfterEnable.Add(BuildMonitorCacheKey(target));
+
+                uint flags = NativeDisplayApi.SDC_APPLY | NativeDisplayApi.SDC_USE_SUPPLIED_DISPLAY_CONFIG |
+                             NativeDisplayApi.SDC_ALLOW_CHANGES | NativeDisplayApi.SDC_SAVE_TO_DATABASE;
+
+                if (_fullTopologySnapshot != null &&
+                    _fullTopologySnapshot.TargetIds != null &&
+                    _fullTopologySnapshot.TargetIds.SetEquals(targetSetAfterEnable))
+                {
+                    rc = NativeDisplayApi.SetDisplayConfig(
+                        (uint)_fullTopologySnapshot.Paths.Length,
+                        _fullTopologySnapshot.Paths,
+                        (uint)_fullTopologySnapshot.Modes.Length,
+                        _fullTopologySnapshot.Modes,
+                        flags);
+                    if (rc == 0)
+                    {
+                        message = string.Format("{0} ligada (layout original restaurado).", target.DisplayTitle);
+                        return true;
+                    }
+                }
+
+                int chosenIndex = -1;
+                for (int i = 0; i < pathCount; i++)
+                {
+                    if ((allPaths[i].flags & NativeDisplayApi.DISPLAYCONFIG_PATH_ACTIVE) != 0) continue;
+                    if (!allPaths[i].targetInfo.targetAvailable) continue;
+                    if (!PathMatchesMonitor(allPaths[i], target)) continue;
+
+                    string srcKey = BuildSourceKey(allPaths[i].sourceInfo.adapterId, allPaths[i].sourceInfo.id);
+                    if (!usedSources.Contains(srcKey))
+                    {
+                        chosenIndex = i;
+                        break;
+                    }
+                }
+
+                if (chosenIndex < 0)
+                {
+                    rc = NativeDisplayApi.SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, NativeDisplayApi.SDC_APPLY | NativeDisplayApi.SDC_TOPOLOGY_EXTEND);
+                    if (rc == 0)
+                    {
+                        message = string.Format("{0} ligada (modo Estender).", target.DisplayTitle);
+                        return true;
+                    }
+                    message = string.Format("Não foi possível encontrar saída livre para ligar {0}.", target.DisplayTitle);
+                    return false;
+                }
+
+                NativeDisplayApi.DISPLAYCONFIG_PATH_INFO toEnable = allPaths[chosenIndex];
+                toEnable.flags |= NativeDisplayApi.DISPLAYCONFIG_PATH_ACTIVE;
+                toEnable.sourceInfo.modeInfoIdx = NativeDisplayApi.DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                toEnable.targetInfo.modeInfoIdx = NativeDisplayApi.DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                activePaths.Add(toEnable);
+
+                NativeDisplayApi.DISPLAYCONFIG_PATH_INFO[] applyPaths = activePaths.ToArray();
+                rc = NativeDisplayApi.SetDisplayConfig((uint)applyPaths.Length, applyPaths, 0, null, flags);
+                if (rc != 0)
+                {
+                    rc = NativeDisplayApi.SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, NativeDisplayApi.SDC_APPLY | NativeDisplayApi.SDC_TOPOLOGY_EXTEND);
+                }
+
+                if (rc == 0)
+                {
+                    message = string.Format("{0} ligada com sucesso.", target.DisplayTitle);
+                    return true;
+                }
+
+                message = string.Format("Falha ao ligar {0} (código {1}).", target.DisplayTitle, rc);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                message = "Erro ao ligar tela: " + ex.Message;
+                return false;
+            }
+        }
+
+        private static void EnsurePrimaryOrigin(List<NativeDisplayApi.DISPLAYCONFIG_PATH_INFO> activePaths, NativeDisplayApi.DISPLAYCONFIG_MODE_INFO[] modes, int modeCount)
+        {
+            if (modes == null || activePaths.Count == 0) return;
+
+            bool hasOrigin = false;
+            bool foundFirst = false;
+            int offsetX = 0;
+            int offsetY = 0;
+            HashSet<uint> activeSourceIndices = new HashSet<uint>();
+
+            for (int i = 0; i < activePaths.Count; i++)
+            {
+                uint idx = activePaths[i].sourceInfo.modeInfoIdx;
+                if (idx == NativeDisplayApi.DISPLAYCONFIG_PATH_MODE_IDX_INVALID || idx >= modeCount) continue;
+                if (modes[idx].infoType != NativeDisplayApi.DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) continue;
+
+                activeSourceIndices.Add(idx);
+                int px = unchecked((int)modes[idx].u3);
+                int py = unchecked((int)modes[idx].u4);
+                if (px == 0 && py == 0)
+                {
+                    hasOrigin = true;
+                }
+                if (!foundFirst)
+                {
+                    offsetX = px;
+                    offsetY = py;
+                    foundFirst = true;
+                }
+            }
+
+            if (hasOrigin || !foundFirst) return;
+
+            foreach (uint idx in activeSourceIndices)
+            {
+                int px = unchecked((int)modes[idx].u3) - offsetX;
+                int py = unchecked((int)modes[idx].u4) - offsetY;
+                modes[idx].u3 = unchecked((uint)px);
+                modes[idx].u4 = unchecked((uint)py);
+            }
+        }
+
+        public bool TurnOnAllMonitors(out string message)
+        {
+            try
+            {
+                if (_fullTopologySnapshot != null && _fullTopologySnapshot.Paths != null && _fullTopologySnapshot.Paths.Length > 0)
+                {
+                    uint flags = NativeDisplayApi.SDC_APPLY | NativeDisplayApi.SDC_USE_SUPPLIED_DISPLAY_CONFIG |
+                                 NativeDisplayApi.SDC_ALLOW_CHANGES | NativeDisplayApi.SDC_SAVE_TO_DATABASE;
+                    int snapRc = NativeDisplayApi.SetDisplayConfig(
+                        (uint)_fullTopologySnapshot.Paths.Length,
+                        _fullTopologySnapshot.Paths,
+                        (uint)_fullTopologySnapshot.Modes.Length,
+                        _fullTopologySnapshot.Modes,
+                        flags);
+                    if (snapRc == 0)
+                    {
+                        message = "Todas as telas ligadas (layout original restaurado).";
+                        return true;
+                    }
+                }
+
+                int rc = NativeDisplayApi.SetDisplayConfig(0, IntPtr.Zero, 0, IntPtr.Zero, NativeDisplayApi.SDC_APPLY | NativeDisplayApi.SDC_TOPOLOGY_EXTEND);
+                if (rc == 0)
+                {
+                    message = "Todas as telas conectadas foram ligadas.";
+                    return true;
+                }
+
+                message = string.Format("Não foi possível ligar todas as telas (código {0}).", rc);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                message = "Erro ao ligar todas as telas: " + ex.Message;
+                return false;
+            }
+        }
+
+        public void TurnOffAllDisplaysStandby(IntPtr hwnd)
+        {
+            Thread t = new Thread(delegate()
+            {
+                // Grace delay so releasing the mouse button does not immediately wake the screens
+                Thread.Sleep(850);
+                IntPtr target = hwnd != IntPtr.Zero ? hwnd : (IntPtr)0xFFFF;
+                NativeDisplayApi.PostMessage(target, NativeDisplayApi.WM_SYSCOMMAND, (IntPtr)NativeDisplayApi.SC_MONITORPOWER, (IntPtr)2);
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        public bool SetDdcPowerStandby(MonitorInfo monitor, bool standby)
+        {
+            if (monitor == null || !monitor.IsActive || !monitor.SupportsDdcPower) return false;
+
+            try
+            {
+                uint count;
+                if (NativeDisplayApi.GetNumberOfPhysicalMonitorsFromHMONITOR(monitor.HMonitor, out count) && count > 0)
+                {
+                    NativeDisplayApi.PHYSICAL_MONITOR[] pMonitors = new NativeDisplayApi.PHYSICAL_MONITOR[count];
+                    if (NativeDisplayApi.GetPhysicalMonitorsFromHMONITOR(monitor.HMonitor, count, pMonitors))
+                    {
+                        try
+                        {
+                            bool anyOk = false;
+                            uint powerVal = standby ? (uint)4 : (uint)1; // MCCS VCP 0xD6: 1=On, 4=Standby/Off
+                            for (int i = 0; i < pMonitors.Length; i++)
+                            {
+                                if (NativeDisplayApi.SetVCPFeature(pMonitors[i].hPhysicalMonitor, NativeDisplayApi.VCP_POWER_MODE, powerVal))
+                                {
+                                    anyOk = true;
+                                }
+                            }
+                            if (anyOk) monitor.IsDdcStandby = standby;
+                            return anyOk;
+                        }
+                        finally
+                        {
+                            NativeDisplayApi.DestroyPhysicalMonitors(count, pMonitors);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        public void SetBlackout(MonitorInfo monitor, bool blackout, Action<MonitorInfo> onWakeRequested)
+        {
+            if (monitor == null || string.IsNullOrEmpty(monitor.DeviceName)) return;
+
+            if (!blackout)
+            {
+                bool wasBlackout = monitor.IsBlackout;
+                monitor.IsBlackout = false;
+
+                if (Application.Current != null)
+                {
+                    Application.Current.Dispatcher.Invoke(new Action(delegate
+                    {
+                        Window win;
+                        if (_blackoutOverlays.TryGetValue(monitor.DeviceName, out win))
+                        {
+                            _blackoutOverlays.Remove(monitor.DeviceName);
+                            try { win.Close(); } catch { }
+                        }
+                    }));
+                }
+
+                if (wasBlackout && monitor.IsActive && (monitor.SupportsWmiBrightness || monitor.SupportsDdcBrightness))
+                {
+                    int restoreVal = monitor.SavedHardwareBrightnessBeforeBlackout > 0 ? monitor.SavedHardwareBrightnessBeforeBlackout : 60;
+                    ThreadPool.QueueUserWorkItem(delegate { SetHardwareBrightness(monitor, restoreVal); });
+                }
+                return;
+            }
+
+            if (!monitor.IsActive) return;
+
+            if (!monitor.IsBlackout)
+            {
+                monitor.SavedHardwareBrightnessBeforeBlackout = monitor.HardwareBrightness;
+            }
+            monitor.IsBlackout = true;
+
+            if (monitor.SupportsWmiBrightness || monitor.SupportsDdcBrightness)
+            {
+                ThreadPool.QueueUserWorkItem(delegate { SetHardwareBrightness(monitor, monitor.HardwareBrightnessMin); });
+            }
+
+            if (Application.Current == null) return;
+
+            Application.Current.Dispatcher.Invoke(new Action(delegate
+            {
+                Window existing;
+                if (_blackoutOverlays.TryGetValue(monitor.DeviceName, out existing))
+                {
+                    try { existing.Close(); } catch { }
+                    _blackoutOverlays.Remove(monitor.DeviceName);
+                }
+
+                Window win = new Window();
+                win.WindowStyle = WindowStyle.None;
+                win.AllowsTransparency = false;
+                win.Background = Brushes.Black;
+                win.Topmost = true;
+                win.ShowInTaskbar = false;
+                win.ResizeMode = ResizeMode.NoResize;
+                win.Cursor = Cursors.None;
+
+                Grid root = new Grid();
+                root.Background = Brushes.Black;
+
+                TextBlock hint = new TextBlock();
+                hint.Text = string.Format("{0} apagada — clique duplo ou pressione ESC para acender", monitor.DisplayTitle);
+                hint.FontFamily = new FontFamily("Segoe UI");
+                hint.FontSize = 14;
+                hint.Foreground = new SolidColorBrush(Color.FromRgb(71, 85, 105));
+                hint.HorizontalAlignment = HorizontalAlignment.Center;
+                hint.VerticalAlignment = VerticalAlignment.Center;
+                hint.Opacity = 0.0;
+                root.Children.Add(hint);
+                win.Content = root;
+
+                DispatcherTimer hideHintTimer = new DispatcherTimer();
+                hideHintTimer.Interval = TimeSpan.FromSeconds(2.0);
+                hideHintTimer.Tick += delegate
+                {
+                    hideHintTimer.Stop();
+                    hint.Opacity = 0.0;
+                    win.Cursor = Cursors.None;
+                };
+
+                win.SourceInitialized += delegate
+                {
+                    IntPtr hwnd = new WindowInteropHelper(win).Handle;
+                    int exStyle = NativeDisplayApi.GetWindowLong(hwnd, NativeDisplayApi.GWL_EXSTYLE);
+                    exStyle |= NativeDisplayApi.WS_EX_TOOLWINDOW;
+                    NativeDisplayApi.SetWindowLong(hwnd, NativeDisplayApi.GWL_EXSTYLE, exStyle);
+                    SetWindowPos(hwnd, HWND_TOPMOST, monitor.BoundsX, monitor.BoundsY, monitor.Width, monitor.Height, SWP_SHOWWINDOW);
+                };
+
+                win.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e)
+                {
+                    if (e.ClickCount >= 2)
+                    {
+                        SetBlackout(monitor, false, null);
+                        if (onWakeRequested != null) onWakeRequested(monitor);
+                        return;
+                    }
+                    win.Cursor = Cursors.Arrow;
+                    hint.Opacity = 1.0;
+                    hideHintTimer.Stop();
+                    hideHintTimer.Start();
+                };
+
+                win.KeyDown += delegate(object s, KeyEventArgs e)
+                {
+                    if (e.Key == Key.Escape)
+                    {
+                        SetBlackout(monitor, false, null);
+                        if (onWakeRequested != null) onWakeRequested(monitor);
+                    }
+                };
+
+                _blackoutOverlays[monitor.DeviceName] = win;
+                win.Show();
+            }));
+        }
+
         public void IdentifyMonitors(List<MonitorInfo> monitors)
         {
             if (monitors == null || Application.Current == null) return;
@@ -1064,6 +1872,7 @@ namespace TelaControl
             for (int i = 0; i < monitors.Count; i++)
             {
                 MonitorInfo m = monitors[i];
+                if (!m.IsActive) continue;
                 ShowIdentifyBadge(m);
             }
         }

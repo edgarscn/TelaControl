@@ -113,6 +113,41 @@ namespace TelaControl
                             <Setter TargetName='bd' Property='Background' Value='#3F192A'/>
                             <Setter TargetName='bd' Property='BorderBrush' Value='#FB7185'/>
                         </Trigger>
+                        <Trigger Property='IsEnabled' Value='False'>
+                            <Setter Property='Opacity' Value='0.45'/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key='SuccessButton' TargetType='Button' BasedOn='{StaticResource SecondaryButton}'>
+        <Setter Property='Background' Value='#0F2E23'/>
+        <Setter Property='Foreground' Value='#86EFAC'/>
+        <Setter Property='BorderBrush' Value='#15803D'/>
+        <Setter Property='Template'>
+            <Setter.Value>
+                <ControlTemplate TargetType='Button'>
+                    <Border x:Name='bd'
+                            Background='{TemplateBinding Background}'
+                            BorderBrush='{TemplateBinding BorderBrush}'
+                            BorderThickness='{TemplateBinding BorderThickness}'
+                            CornerRadius='8'
+                            Padding='{TemplateBinding Padding}'>
+                        <ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property='IsMouseOver' Value='True'>
+                            <Setter TargetName='bd' Property='Background' Value='#144232'/>
+                            <Setter TargetName='bd' Property='BorderBrush' Value='#22C55E'/>
+                        </Trigger>
+                        <Trigger Property='IsPressed' Value='True'>
+                            <Setter TargetName='bd' Property='Background' Value='#0C241B'/>
+                        </Trigger>
+                        <Trigger Property='IsEnabled' Value='False'>
+                            <Setter Property='Opacity' Value='0.45'/>
+                        </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>

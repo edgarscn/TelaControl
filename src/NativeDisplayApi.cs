@@ -21,12 +21,24 @@ namespace TelaControl
         public const uint DM_DISPLAYFIXEDOUTPUT = 0x20000000;
         public const uint DM_INTERLACED = 0x00000002;
 
+        public const uint QDC_ALL_PATHS = 0x00000001;
         public const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+        public const uint DISPLAYCONFIG_PATH_ACTIVE = 0x00000001;
+        public const uint DISPLAYCONFIG_PATH_MODE_IDX_INVALID = 0xFFFFFFFF;
+        public const uint DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE = 1;
         public const uint SDC_TOPOLOGY_INTERNAL = 0x00000001;
         public const uint SDC_TOPOLOGY_CLONE = 0x00000002;
         public const uint SDC_TOPOLOGY_EXTEND = 0x00000004;
         public const uint SDC_TOPOLOGY_EXTERNAL = 0x00000008;
+        public const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x00000020;
+        public const uint SDC_VALIDATE = 0x00000040;
         public const uint SDC_APPLY = 0x00000080;
+        public const uint SDC_SAVE_TO_DATABASE = 0x00000200;
+        public const uint SDC_ALLOW_CHANGES = 0x00000400;
+
+        public const int WM_SYSCOMMAND = 0x0112;
+        public const int SC_MONITORPOWER = 0xF170;
+        public const byte VCP_POWER_MODE = 0xD6;
 
         public const uint DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
         public const uint DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
@@ -309,6 +321,18 @@ namespace TelaControl
             IntPtr modeInfoArray,
             uint flags);
 
+        [DllImport("user32.dll")]
+        public static extern int SetDisplayConfig(
+            uint numPathArrayElements,
+            [In] DISPLAYCONFIG_PATH_INFO[] pathArray,
+            uint numModeInfoArrayElements,
+            [In] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+            uint flags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
         [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr CreateDC(string lpszDriver, string lpszDevice, string lpszOutput, IntPtr lpInitData);
 
@@ -351,6 +375,14 @@ namespace TelaControl
         [DllImport("dxva2.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool SetMonitorContrast(IntPtr hMonitor, uint dwNewContrast);
+
+        [DllImport("dxva2.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr hMonitor, byte bVCPCode, out uint pvct, out uint pdwCurrentValue, out uint pdwMaximumValue);
+
+        [DllImport("dxva2.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetVCPFeature(IntPtr hMonitor, byte bVCPCode, uint dwNewValue);
 
         [DllImport("user32.dll")]
         public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
