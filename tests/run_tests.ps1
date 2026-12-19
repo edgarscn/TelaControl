@@ -138,7 +138,17 @@ finally {
     if (Test-Path $tmpSettings) { Remove-Item -Force $tmpSettings }
 }
 
-# 6. Full WPF MainWindow Initialization & Cleanup Test
+# 6. Power-Off / Inactive Monitor Model & Button Style Validation
+$offModel = New-Object TelaControl.MonitorInfo
+$offModel.Index = 2
+$offModel.FriendlyName = "S1"
+$offModel.ConnectionType = "DisplayPort"
+$offModel.IsActive = $false
+Assert-True ($offModel.ShortBadge -like "*Desligada*") "Inactive monitor ShortBadge clearly indicates turned-off state ($($offModel.ShortBadge))"
+Assert-True ($offModel.ResolutionSummary -like "*Desligada*") "Inactive monitor ResolutionSummary indicates turned-off state ($($offModel.ResolutionSummary))"
+Assert-True ($theme.Contains("SuccessButton") -and $theme.Contains("DangerButton")) "Theme includes SuccessButton and DangerButton styles for power controls"
+
+# 7. Full WPF MainWindow Initialization & Cleanup Test
 $win = New-Object TelaControl.MainWindow
 Assert-True ($win -ne $null -and $win.Title -like "*TelaControl*") "WPF MainWindow constructs cleanly with live monitors"
 $win.Close()
